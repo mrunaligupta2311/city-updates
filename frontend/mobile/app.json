@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "City Updates",
+    "slug": "city-updates",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "City Updates uses your location to show nearby road construction."
+      }
+    },
+    "android": {
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "City Updates needs your location to show nearby roadwork."
+        }
+      ]
+    ]
+  }
+}

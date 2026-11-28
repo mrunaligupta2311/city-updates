@@ -1,0 +1,10 @@
+{
+  "name": "City Updates - Vadodara Smart Infrastructure",
+  "description": "Know What's Coming to Your Roads. Smart Road & Infrastructure Management Platform for Vadodara, Gujarat, India with verified civic roadwork intelligence, route impact analysis, contractor deadline workflows, and road quality monitoring.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

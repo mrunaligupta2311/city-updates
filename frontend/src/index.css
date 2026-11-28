@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+/* Leaflet map container custom styles and stacking isolation */
+.leaflet-container {
+  width: 100%;
+  height: 100%;
+  background: #020617;
+  font-family: inherit;
+  position: relative !important;
+  z-index: 0 !important;
+  isolation: isolate;
+  overflow: hidden !important;
+  border-radius: inherit;
+}
+
+/* Ensure Leaflet internal panes stay contained within the map's stacking context */
+.leaflet-pane {
+  z-index: 1 !important;
+}
+.leaflet-tile-pane {
+  z-index: 1 !important;
+}
+.leaflet-overlay-pane {
+  z-index: 2 !important;
+}
+.leaflet-marker-pane {
+  z-index: 3 !important;
+}
+.leaflet-popup-pane {
+  z-index: 4 !important;
+}
+.leaflet-top,
+.leaflet-bottom {
+  z-index: 5 !important;
+}
+
+/* Custom DivIcon styling */
+.custom-leaflet-marker {
+  background: transparent;
+  border: none;
+}
