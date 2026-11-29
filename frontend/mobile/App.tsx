@@ -54,6 +54,12 @@ html,body,#map{height:100%;width:100%;margin:0;background:#e8edf2}
     .bindPopup('<b>Road damage</b><br>'+esc(x.severity)+'<br>'+esc(x.road_name)+'<br>'+esc(x.damage_type))
     .addTo(layers);
   });
+  if(d.origin){
+   const x=d.origin,lat=Number(x.latitude),lng=Number(x.longitude);
+   if(Number.isFinite(lat)&&Number.isFinite(lng))
+    L.marker([lat,lng],{icon:icon('#15966b','origin-pin')})
+     .bindPopup(esc(x.name||'Starting point')).addTo(layers);
+  }
   if(d.destination){
    const x=d.destination,lat=Number(x.latitude),lng=Number(x.longitude);
    if(Number.isFinite(lat)&&Number.isFinite(lng))
@@ -146,6 +152,9 @@ function AppContent() {
   const [location, setLocation] = useState<Place | null>(null);
   const [locationStatus, setLocationStatus] = useState('Location not enabled');
   const [search, setSearch] = useState('');
+  const [fromSearch, setFromSearch] = useState('');
+  const [searchTarget, setSearchTarget] = useState<'FROM' | 'TO'>('TO');
+  const [manualOrigin, setManualOrigin] = useState<Place | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
   const [searching, setSearching] = useState(false);
   const [destination, setDestination] = useState<Place | null>(null);
@@ -253,16 +262,33 @@ function AppContent() {
     } finally { setSearching(false); }
   }
 
-  function onSearch(value: string) {
-    setSearch(value);
+  function onSearch(value: string, target: 'FROM' | 'TO' = 'TO') {
+    setSearchTarget(target);
+    if (target === 'FROM') setFromSearch(value);
+    else setSearch(value);
     setPlaces([]);
     if (timer.current) clearTimeout(timer.current);
     if (value.trim().length >= 2) timer.current = setTimeout(() => searchPlaces(value.trim()), 550);
   }
 
+  function selectPlace(place: Place) {
+    Keyboard.dismiss();
+    setPlaces([]);
+    if (searchTarget === 'FROM') {
+      setManualOrigin(place);
+      setFromSearch(place.name);
+      setRoutes([]);
+      setDestination(null);
+      centerMap(place, 15);
+      return;
+    }
+    setSearch(place.name);
+    buildRoute(place, manualOrigin || location || undefined);
+  }
+
   async function buildRoute(place: Place, originOverride?: Point) {
     Keyboard.dismiss();
-    let origin = originOverride || location;
+    let origin = originOverride || manualOrigin || location;
     if (!origin) origin = await locate();
     if (!origin) {
       Alert.alert('Starting point required', 'Enable location permission to calculate directions from your current position.');
@@ -432,6 +458,25 @@ function AppContent() {
     let current = location;
     if (!current) current = await locate();
     if (!current) return;
+
+    if (manualOrigin) {
+      const rad = (n: number) => n * Math.PI / 180;
+      const dLat = rad(current.latitude - manualOrigin.latitude);
+      const dLng = rad(current.longitude - manualOrigin.longitude);
+      const a = Math.sin(dLat / 2) ** 2 +
+        Math.cos(rad(manualOrigin.latitude)) * Math.cos(rad(current.latitude)) *
+        Math.sin(dLng / 2) ** 2;
+      const distance = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+      if (distance > 50) {
+        setManualOrigin(null);
+        setFromSearch('My location');
+        await buildRoute(destination, current);
+        Alert.alert('Route updated', 'Route is now calculated from your current GPS location. Tap Start navigation again.');
+        return;
+      }
+    }
+
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
       if (!permission.granted) {
@@ -574,10 +619,19 @@ function AppContent() {
 
       <View style={styles.searchWrap}>
         <View style={styles.searchBox}>
-          <Text style={styles.searchIcon}>⌕</Text>
-          <TextInput style={styles.searchInput}
-            placeholder="Search any place, address or city"
-            placeholderTextColor="#929DB0" value={search} onChangeText={onSearch}
+          <Text style={styles.searchIcon}>A</Text>
+          <TextInput style={styles.searchInput} placeholder="From: My location"
+            placeholderTextColor="#929DB0" value={fromSearch}
+            onChangeText={v => onSearch(v, 'FROM')} returnKeyType="search"
+            onSubmitEditing={() => fromSearch.trim().length >= 2 && searchPlaces(fromSearch.trim())} />
+          <TouchableOpacity onPress={() => {
+            setManualOrigin(null); setFromSearch(''); setPlaces([]); setRoutes([]); setDestination(null);
+          }}><Text style={styles.clear}>◎</Text></TouchableOpacity>
+        </View>
+        <View style={[styles.searchBox, { marginTop: 7 }]}>
+          <Text style={styles.searchIcon}>B</Text>
+          <TextInput style={styles.searchInput} placeholder="To: Search destination"
+            placeholderTextColor="#929DB0" value={search} onChangeText={v => onSearch(v, 'TO')}
             returnKeyType="search"
             onSubmitEditing={() => search.trim().length >= 2 && searchPlaces(search.trim())} />
           {searching ? <ActivityIndicator size="small" color="#2459D3" /> :
@@ -588,7 +642,7 @@ function AppContent() {
         {places.length > 0 && <View style={styles.results}>
           <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
             {places.map((place, i) => <TouchableOpacity key={`${place.latitude}-${place.longitude}-${i}`}
-              style={styles.result} onPress={() => buildRoute(place)}>
+              style={styles.result} onPress={() => selectPlace(place)}>
               <View style={styles.resultIcon}><Text style={styles.resultIconText}>⌖</Text></View>
               <View style={styles.resultCopy}>
                 <Text style={styles.resultName}>{place.name}</Text>
@@ -625,7 +679,7 @@ function AppContent() {
                 mapQueueRef.current.splice(0).forEach(item => map.current?.postMessage(item));
                 map.current?.postMessage(JSON.stringify({
                   type: 'update',
-                  data: { projects: visible, damages, destination, routes, activeRoute, location }
+                  data: { projects: visible, damages, destination, origin: manualOrigin, routes, activeRoute, location }
                 }));
               } else if (message.type === 'project') {
                 const project = visible.find(p => String(p.id) === String(message.id));
@@ -697,8 +751,8 @@ function AppContent() {
         </> : destination && active ? <>
           <View style={styles.panelHeader}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.eyebrow}>DIRECTIONS TO</Text>
-              <Text style={styles.panelTitle} numberOfLines={1}>{destination.name}</Text>
+              <Text style={styles.eyebrow}>DIRECTIONS</Text>
+              <Text style={styles.panelTitle} numberOfLines={1}>{manualOrigin?.name || 'My location'} → {destination.name}</Text>
             </View>
             <TouchableOpacity onPress={() => { stopNavigation(); setRoutes([]); setDestination(null); setSearch(''); }}>
               <Text style={styles.action}>Clear</Text>
