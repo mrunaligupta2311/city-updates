@@ -797,6 +797,78 @@ def list_sources():
         ).where(sources.c.is_active.is_(True))).mappings().all()
         return {"sources": [serialize(r) for r in rows]}
 
+
+@app.get("/api/civic-updates")
+def civic_updates(limit: int = Query(default=30, ge=1, le=100)):
+    records = table("source_records")
+    sources = table("data_sources")
+
+    allowed = {
+        "TENDER_NOTICE",
+        "COMPLETED_WORK_NOTICE",
+        "ROAD_INFRASTRUCTURE_NOTICE",
+    }
+    excluded_titles = {
+        "bridge cell",
+        "proactive disclosures",
+        "road",
+        "road / bridge cell",
+    }
+
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(
+                records.c.id,
+                records.c.title,
+                records.c.source_url,
+                records.c.published_at,
+                records.c.raw_content,
+                records.c.extracted_data,
+                records.c.verification_status,
+                sources.c.name.label("source_name"),
+            )
+            .join(sources, sources.c.id == records.c.source_id)
+            .where(
+                sources.c.organization == "Vadodara Municipal Corporation"
+            )
+            .order_by(records.c.created_at.desc())
+            .limit(200)
+        ).mappings().all()
+
+    updates = []
+    for row in rows:
+        metadata = row["extracted_data"] or {}
+        category = metadata.get("category", "")
+        title = (row["title"] or "").strip()
+
+        if category not in allowed or title.lower() in excluded_titles:
+            continue
+
+        content = " ".join((row["raw_content"] or "").split())
+        excerpt = content[:280]
+        if len(content) > 280:
+            excerpt += "..."
+
+        updates.append({
+            "id": row["id"],
+            "title": title,
+            "source_url": row["source_url"],
+            "published_at": (
+                row["published_at"].isoformat()
+                if row["published_at"] else None
+            ),
+            "source_name": row["source_name"],
+            "category": category,
+            "excerpt": excerpt,
+            "verification_status": row["verification_status"],
+            "is_verified_project": False,
+        })
+
+        if len(updates) >= limit:
+            break
+
+    return {"count": len(updates), "updates": updates}
+
 @app.get("/api/sources/records")
 def source_records(
     limit: int = Query(default=50, ge=1, le=200),

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Keyboard, Platform, ScrollView,
+  ActivityIndicator, Alert, Keyboard, Linking, Platform, ScrollView,
   StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import MapView, { Marker, Polyline, Region } from 'react-native-maps';
@@ -18,6 +18,16 @@ const HOME: Region = {
 
 type Point = { latitude: number; longitude: number };
 type Place = Point & { name: string };
+type CivicUpdate = {
+  id: string;
+  title: string;
+  source_url: string;
+  source_name: string;
+  category: string;
+  excerpt?: string;
+  published_at?: string | null;
+};
+
 type Project = {
   id: string; project_name: string; affected_road: string;
   description?: string; status: string; traffic_impact?: string;
@@ -68,6 +78,8 @@ function AppContent() {
   const [region, setRegion] = useState(HOME);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(false);
+  const [civicUpdates, setCivicUpdates] = useState<CivicUpdate[]>([]);
+  const [loadingCivicUpdates, setLoadingCivicUpdates] = useState(false);
   const [projectError, setProjectError] = useState('');
   const [filter, setFilter] = useState('ALL');
   const [selected, setSelected] = useState<Project | null>(null);
@@ -116,6 +128,18 @@ function AppContent() {
     }
   }, []);
 
+  const loadCivicUpdates = useCallback(async () => {
+    setLoadingCivicUpdates(true);
+    try {
+      const data = await request('/api/civic-updates?limit=30');
+      setCivicUpdates(Array.isArray(data.updates) ? data.updates : []);
+    } catch {
+      setCivicUpdates([]);
+    } finally {
+      setLoadingCivicUpdates(false);
+    }
+  }, []);
+
   const loadUser = useCallback(async (accessToken: string) => {
     const data = await request('/api/auth/me', {}, accessToken);
     setUser(data.user || data);
@@ -138,8 +162,8 @@ function AppContent() {
   }, [loadUser]);
 
   useEffect(() => {
-    if (token) loadProjects();
-  }, [token, loadProjects]);
+    if (token) { loadProjects(); loadCivicUpdates(); }
+  }, [token, loadProjects, loadCivicUpdates]);
 
   async function authenticate() {
     if (!email.trim() || !password.trim() || (authMode === 'register' && !name.trim())) {
@@ -391,6 +415,38 @@ function AppContent() {
                     <Text style={styles.small}>{p.affected_road}</Text>
                   </TouchableOpacity>)}
                 </ScrollView>}
+
+              <View style={[styles.rowBetween, { marginTop: 15 }]}>
+                <Text style={styles.heading}>Official Civic Updates</Text>
+                <Text style={styles.small}>VMC</Text>
+              </View>
+              {loadingCivicUpdates ? <ActivityIndicator style={{ margin: 12 }} /> :
+                civicUpdates.length === 0 ?
+                  <Text style={styles.muted}>No matching official updates available.</Text> :
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {civicUpdates.map(item => (
+                      <TouchableOpacity
+                        key={item.id}
+                        style={styles.civicCard}
+                        onPress={() => Linking.openURL(item.source_url).catch(() =>
+                          Alert.alert('Unable to open source document')
+                        )}
+                      >
+                        <Text style={styles.civicCategory}>
+                          {item.category.replace(/_/g, ' ')}
+                        </Text>
+                        <Text style={styles.cardTitle} numberOfLines={3}>
+                          {item.title}
+                        </Text>
+                        {!!item.excerpt && (
+                          <Text style={styles.small} numberOfLines={3}>
+                            {item.excerpt}
+                          </Text>
+                        )}
+                        <Text style={styles.link}>View official source ↗</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>}
             </>}
           </View>
         </>
@@ -420,7 +476,7 @@ function AppContent() {
           <Text style={styles.heading}>{user?.name || 'Citizen account'}</Text>
           <Text style={styles.muted}>{user?.email || email}</Text>
           <Text style={styles.small}>Citizen account · Vadodara</Text>
-          <TouchableOpacity style={styles.secondary} onPress={loadProjects}><Text style={styles.gpsText}>Refresh project updates</Text></TouchableOpacity>
+          <TouchableOpacity style={styles.secondary} onPress={() => { loadProjects(); loadCivicUpdates(); }}><Text style={styles.gpsText}>Refresh all updates</Text></TouchableOpacity>
           <TouchableOpacity style={styles.danger} onPress={logout}><Text style={styles.dangerText}>Sign out</Text></TouchableOpacity>
         </View>
       )}
@@ -470,8 +526,10 @@ const styles = StyleSheet.create({
   webMap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   mapLabel: { position: 'absolute', top: 12, left: 12, backgroundColor: '#fff', padding: 9, borderRadius: 8 },
   mapLabelText: { color: '#344054', fontSize: 10, fontWeight: '900' },
-  panel: { minHeight: 150, maxHeight: 230, padding: 14, borderTopWidth: 1, borderColor: '#E9EDF3', backgroundColor: '#fff' },
+  panel: { minHeight: 150, maxHeight: 310, padding: 14, borderTopWidth: 1, borderColor: '#E9EDF3', backgroundColor: '#fff' },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  civicCard: { width: 220, borderWidth: 1, borderColor: '#E8EDF4', borderRadius: 11, padding: 11, marginRight: 9, marginTop: 10 },
+  civicCategory: { color: '#2459D3', fontSize: 9, fontWeight: '900' },
   projectCard: { width: 180, borderWidth: 1, borderColor: '#E8EDF4', borderRadius: 11, padding: 11, marginRight: 9, marginTop: 10 },
   cardTitle: { color: '#26354B', fontSize: 12, fontWeight: '800', marginTop: 8 },
   error: { color: '#B42318', fontSize: 12, marginTop: 10 },
