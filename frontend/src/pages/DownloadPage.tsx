@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 
 const APK_URL =
-  'https://github.com/mrunaligupta2311/city-updates/releases/download/v1.0.1/city-updates.apk';
+  'https://github.com/mrunaligupta2311/city-updates/releases/download/v1.0.1/71959c70-cdda-4bfa-83c3-e1c314ca57a5_3b18c5bb-9e79-42e6-b09a-0e2a22b85330.apk';
 
 export default function DownloadPage() {
   return (
