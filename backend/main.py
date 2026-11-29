@@ -16,10 +16,10 @@ from urllib.parse import urlparse
 
 import requests
 from fastapi import (
-    FastAPI, Depends, HTTPException, Query, BackgroundTasks
+    FastAPI, Depends, HTTPException, Query, BackgroundTasks, Request
 )
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator
 from sqlalchemy import select, insert, update, delete, func, and_
 from sqlalchemy.exc import IntegrityError
 
@@ -125,9 +125,20 @@ class DamageInput(BaseModel):
     photo_url: str | None = None
 
 class RouteImpactInput(BaseModel):
-    route_coordinates: list[list[float]] = Field(min_length=2)
+    route_coordinates: list[list[float]] = Field(min_length=2, max_length=10000)
     buffer_meters: int = Field(default=300, ge=25, le=5000)
-    city: str = "Vadodara"
+    city: str = Field(default="Vadodara", min_length=2, max_length=100)
+
+    @field_validator("route_coordinates")
+    @classmethod
+    def validate_route_coordinates(cls, coordinates):
+        for point in coordinates:
+            if len(point) != 2:
+                raise ValueError("Each coordinate must be [longitude, latitude].")
+            longitude, latitude = point
+            if not (-180 <= longitude <= 180 and -90 <= latitude <= 90):
+                raise ValueError("Invalid route coordinate.")
+        return coordinates
 
 class SourceInput(BaseModel):
     name: str = Field(min_length=2, max_length=255)
@@ -136,6 +147,30 @@ class SourceInput(BaseModel):
     source_type: str = "GOVERNMENT_PORTAL"
     city: str = "Vadodara"
     check_interval_hours: int = Field(default=24, ge=1, le=168)
+
+
+# Anonymous report protection: maximum 5 reports per client per hour.
+import time
+from collections import defaultdict, deque
+
+anonymous_report_limits = defaultdict(deque)
+
+def enforce_anonymous_report_limit(request: Request):
+    client = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    window = anonymous_report_limits[client]
+
+    while window and now - window[0] > 3600:
+        window.popleft()
+
+    if len(window) >= 5:
+        raise HTTPException(
+            status_code=429,
+            detail="Report limit reached. Please try again later."
+        )
+
+    window.append(now)
+
 
 def current_user_or_401(user):
     ensure_citizen(user)
@@ -493,32 +528,36 @@ def route_impact(payload: RouteImpactInput):
 # ---------------- ROAD DAMAGE REPORTING ----------------
 
 @app.post("/api/road-damage", status_code=201)
-def report_road_damage(payload: DamageInput, user=Depends(require_user)):
+def report_road_damage(payload: DamageInput, request: Request):
+    enforce_anonymous_report_limit(request)
     damages = table("road_damage")
 
     with SessionLocal() as db:
         result = db.execute(insert(damages).values(
-            road_name=payload.road_name,
+            road_name=payload.road_name.strip(),
             location=func.ST_SetSRID(
                 func.ST_MakePoint(payload.longitude, payload.latitude), 4326
             ),
-            damage_type=payload.damage_type,
+            damage_type=payload.damage_type.strip().upper(),
             severity=payload.severity.upper(),
             detected_date=date.today(),
             photo_url=payload.photo_url,
-            remarks=payload.remarks,
-            reported_by=user["id"],
+            remarks=payload.remarks.strip(),
+            reported_by=None,
             status="REPORTED",
         ))
         damage_id = result.inserted_primary_key[0]
         audit(
-            db, user, "ROAD_DAMAGE_REPORTED",
+            db, None, "ANONYMOUS_ROAD_DAMAGE_REPORTED",
             "ROAD_DAMAGE", damage_id,
-            summary=payload.road_name,
+            summary=payload.road_name.strip(),
         )
         db.commit()
 
-    return {"message": "Road damage report submitted.", "report_id": str(damage_id)}
+    return {
+        "message": "Anonymous road damage report submitted.",
+        "report_id": str(damage_id)
+    }
 
 @app.get("/api/road-damage")
 def get_road_damage(
@@ -539,19 +578,90 @@ def get_road_damage(
             .limit(limit).offset(offset)
         ).mappings().all()
 
+        reports = []
+        for row in rows:
+            item = serialize(row)
+            item.pop("reported_by", None)
+            item["latitude"] = row["latitude"]
+            item["longitude"] = row["longitude"]
+            reports.append(item)
+
+        return {"reports": reports}
+
+
+
+@app.post("/api/road-damage/route-impact")
+def damaged_roads_on_route(payload: RouteImpactInput):
+    coords = payload.route_coordinates
+
+    if len(coords) > 10000:
+        raise HTTPException(400, "Route contains too many coordinates.")
+
+    for point in coords:
+        if len(point) < 2:
+            raise HTTPException(400, "Coordinates must be [longitude, latitude].")
+        lng, lat = point[0], point[1]
+        if not (-180 <= lng <= 180 and -90 <= lat <= 90):
+            raise HTTPException(400, "Invalid route coordinate.")
+
+    wkt = "LINESTRING(" + ",".join(
+        f"{point[0]} {point[1]}" for point in coords
+    ) + ")"
+    route_geom = func.ST_GeomFromText(wkt, 4326)
+    damages = table("road_damage")
+
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(
+                damages.c.id,
+                damages.c.road_name,
+                damages.c.damage_type,
+                damages.c.severity,
+                damages.c.status,
+                damages.c.remarks,
+                damages.c.created_at,
+                func.ST_Y(damages.c.location).label("latitude"),
+                func.ST_X(damages.c.location).label("longitude"),
+                func.ST_Distance(
+                    damages.c.location.cast(
+                        __import__("geoalchemy2").Geography
+                    ),
+                    route_geom.cast(__import__("geoalchemy2").Geography),
+                ).label("distance_meters"),
+            ).where(
+                damages.c.location.is_not(None),
+                func.ST_DWithin(
+                    damages.c.location.cast(
+                        __import__("geoalchemy2").Geography
+                    ),
+                    route_geom.cast(__import__("geoalchemy2").Geography),
+                    payload.buffer_meters,
+                ),
+                damages.c.status.notin_(["RESOLVED", "CLOSED"]),
+            ).order_by(damages.c.severity.desc())
+        ).mappings().all()
+
         return {
-            "reports": [
+            "count": len(rows),
+            "buffer_meters": payload.buffer_meters,
+            "damaged_roads": [
                 {
-                    **serialize(r),
-                    "latitude": r["latitude"],
-                    "longitude": r["longitude"],
+                    "id": str(row["id"]),
+                    "road_name": row["road_name"],
+                    "damage_type": row["damage_type"],
+                    "severity": row["severity"],
+                    "status": row["status"],
+                    "remarks": row["remarks"],
+                    "latitude": row["latitude"],
+                    "longitude": row["longitude"],
+                    "distance_meters": round(float(row["distance_meters"]), 1),
                 }
-                for r in rows
-            ]
+                for row in rows
+            ],
         }
 
 @app.get("/api/road-damage/{report_id}")
-def get_damage_report(report_id: str, user=Depends(require_user)):
+def get_damage_report(report_id: str):
     damages = table("road_damage")
     with SessionLocal() as db:
         row = db.execute(select(
@@ -563,10 +673,11 @@ def get_damage_report(report_id: str, user=Depends(require_user)):
         if not row:
             raise HTTPException(404, "Report not found.")
 
-        if str(row["reported_by"]) != str(user["id"]):
-            raise HTTPException(404, "Report not found.")
-
-        return serialize(row)
+        result = serialize(row)
+        result.pop("reported_by", None)
+        result["latitude"] = row["latitude"]
+        result["longitude"] = row["longitude"]
+        return result
 
 # ---------------- NOTIFICATION PREFERENCES ----------------
 
