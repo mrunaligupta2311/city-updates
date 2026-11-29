@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 
 const APK_URL =
-  'https://github.com/mrunaligupta2311/city-updates/releases/latest/download/city-updates.apk';
+  'https://github.com/mrunaligupta2311/city-updates/releases/download/v1.0.1/city-updates.apk';
 
 export default function DownloadPage() {
   return (
@@ -46,7 +46,7 @@ export default function DownloadPage() {
               Download for Android
               <ArrowRight size={18} />
             </a>
-            <span className="download-version">Android APK · Version 1.0.0</span>
+            <span className="download-version">Android APK · Version 1.0.1</span>
           </div>
 
           <div className="download-trust">
