@@ -28,6 +28,14 @@
         {
           "locationWhenInUsePermission": "City Updates needs your location to show nearby roadwork."
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "extraProguardRules": "-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class * extends androidx.work.InputMerger { <init>(); }"
+          }
+        }
       ]
     ],
     "owner": "mrunaligupta2311",
