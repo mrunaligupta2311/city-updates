@@ -13,3 +13,4 @@ argon2-cffi>=23.1.0
 python-multipart>=0.0.9
 apscheduler>=3.10.4
 requests>=2.31.0
+psycopg[binary]>=3.2.3
