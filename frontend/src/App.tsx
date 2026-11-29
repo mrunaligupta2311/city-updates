@@ -4,6 +4,8 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import DownloadPage from './pages/DownloadPage';
+import './pages/DownloadPage.css';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { NotificationProvider, useNotifications } from './context/NotificationContext';
 import { Navbar } from './components/common/Navbar';
@@ -113,6 +115,10 @@ function MainApp() {
 }
 
 export default function App() {
+  if (window.location.pathname === '/download' || window.location.pathname === '/download/') {
+    return <DownloadPage />;
+  }
+
   return (
     <AuthProvider>
       <NotificationProvider>
