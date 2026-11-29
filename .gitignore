@@ -9,3 +9,23 @@ coverage/
 
 # Expo generated files
 .expo/
+
+# Python generated files
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Expo / React Native generated files
+node_modules/
+dist/
+.expo/
+web-build/
+
+# Local environment files
+.env
+.env.*
+!.env.example

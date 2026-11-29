@@ -10,8 +10,8 @@ from sqlalchemy import text
 
 def query_projects_within_radius(
     db: Session,
-    lat: number_float := 22.3072,
-    lng: number_float := 73.1812,
+    lat: float = 22.3072,
+    lng: float = 73.1812,
     radius_meters: int = 1000,
     city: str = "Vadodara",
 ) -> List[Dict[str, Any]]:
@@ -72,11 +72,11 @@ def query_nearby_citizens_for_notification(
     whose saved/last known location falls within the 500m PostGIS buffer.
     """
     sql = text("""
-        SELECT u.id as user_id, u.email, d.fcm_token
+        SELECT u.id as user_id, u.email, d.device_token
         FROM users u
         JOIN user_devices d ON u.id = d.user_id
         JOIN projects p ON p.id = :project_id
         WHERE ST_DWithin(u.last_location::geography, p.geometry::geography, :buffer);
     """)
     result = db.execute(sql, {"project_id": project_id, "buffer": buffer_meters})
-    return [row.fcm_token for row in result if row.fcm_token]
+    return [row.device_token for row in result if row.device_token]

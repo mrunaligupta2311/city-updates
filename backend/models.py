@@ -1,26 +1,21 @@
-"""
-CITY UPDATES - PostgreSQL & PostGIS Domain Models (SQLAlchemy ORM + GeoAlchemy2)
-Authoritative civic infrastructure schema for Vadodara, Gujarat, India.
-"""
-
 from datetime import datetime
 from enum import Enum
+from uuid import uuid4
+
 from sqlalchemy import (
-    Column,
-    String,
-    Boolean,
-    DateTime,
-    Date,
-    Integer,
-    ForeignKey,
-    Text,
-    Enum as SQLEnum,
-    Index,
+    Boolean, Column, Date, DateTime, Enum as SQLEnum,
+    ForeignKey, Index, Integer, JSON, String, Text,
+    UniqueConstraint
 )
-from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.orm import declarative_base
 from geoalchemy2 import Geometry
 
+
 Base = declarative_base()
+
+
+def new_id():
+    return str(uuid4())
 
 
 class UserRole(str, Enum):
@@ -51,158 +46,344 @@ class ExtensionStatus(str, Enum):
     REJECTED = "REJECTED"
 
 
+class NotificationStatus(str, Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    FAILED = "FAILED"
+
+
+def enum_column(enum_class, name):
+    return SQLEnum(
+        enum_class,
+        name=name,
+        native_enum=False,
+        validate_strings=True,
+    )
+
+
 class User(Base):
     __tablename__ = "users"
 
-    id = Column(String(64), primary_key=True)
+    id = Column(String(64), primary_key=True, default=new_id)
     name = Column(String(255), nullable=False)
     email = Column(String(255), unique=True, nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
-    phone = Column(String(32), nullable=True)
-    role = Column(SQLEnum(UserRole), nullable=False, default=UserRole.CITIZEN)
-    department = Column(String(255), nullable=True)
-    contractor_id = Column(String(64), ForeignKey("contractors.id"), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    phone = Column(String(32))
+    role = Column(enum_column(UserRole, "user_role"), nullable=False,
+                  default=UserRole.CITIZEN)
+    department = Column(String(255))
+    contractor_id = Column(String(64), ForeignKey("contractors.id"))
+    is_active = Column(Boolean, nullable=False, default=True)
+    is_email_verified = Column(Boolean, nullable=False, default=False)
+    last_location = Column(Geometry("POINT", srid=4326))
+    location_updated_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
 
 
 class Contractor(Base):
     __tablename__ = "contractors"
 
-    id = Column(String(64), primary_key=True)
+    id = Column(String(64), primary_key=True, default=new_id)
     name = Column(String(255), nullable=False)
     company_name = Column(String(255), nullable=False)
-    registration_id = Column(String(128), unique=True, nullable=False, index=True)
+    registration_id = Column(String(128), unique=True, nullable=False)
     contact_email = Column(String(255), nullable=False)
     contact_phone = Column(String(32), nullable=False)
-    city = Column(String(128), default="Vadodara", nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-
-    projects = relationship("Project", back_populates="contractor")
+    city = Column(String(128), nullable=False, default="Vadodara")
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
 
 
 class Project(Base):
     __tablename__ = "projects"
 
-    id = Column(String(64), primary_key=True)
+    id = Column(String(64), primary_key=True, default=new_id)
     project_name = Column(String(255), nullable=False)
     project_type = Column(String(128), nullable=False)
     description = Column(Text, nullable=False)
     department = Column(String(255), nullable=False)
-    city = Column(String(128), default="Vadodara", nullable=False, index=True)
+    city = Column(String(128), nullable=False, default="Vadodara", index=True)
     affected_road = Column(String(255), nullable=False)
     location_name = Column(String(255), nullable=False)
 
-    # PostGIS Geospatial Linestring (SRID 4326 - WGS 84)
-    # GIST Spatial index created automatically
-    geometry = Column(Geometry(geometry_type="LINESTRING", srid=4326), nullable=False)
-    center_point = Column(Geometry(geometry_type="POINT", srid=4326), nullable=False)
+    geometry = Column(Geometry("LINESTRING", srid=4326), nullable=False)
+    center_point = Column(Geometry("POINT", srid=4326), nullable=False)
 
-    # Historical Dates Preservation
     start_date = Column(Date, nullable=False)
-    planned_end_date = Column(Date, nullable=False)  # Immutable original tender deadline
-    approved_end_date = Column(Date, nullable=True)  # Revised deadline approved by Government
-    actual_end_date = Column(Date, nullable=True)  # Verified completion date
+    planned_end_date = Column(Date, nullable=False)
+    approved_end_date = Column(Date)
+    actual_end_date = Column(Date)
 
-    status = Column(SQLEnum(ProjectStatus), default=ProjectStatus.UPCOMING, nullable=False)
-    traffic_impact = Column(SQLEnum(TrafficImpactLevel), default=TrafficImpactLevel.POSSIBLE, nullable=False)
+    status = Column(
+        enum_column(ProjectStatus, "project_status"),
+        nullable=False,
+        default=ProjectStatus.UPCOMING,
+    )
+    traffic_impact = Column(
+        enum_column(TrafficImpactLevel, "traffic_impact"),
+        nullable=False,
+        default=TrafficImpactLevel.POSSIBLE,
+    )
 
-    # Official verification and sources
-    is_verified = Column(Boolean, default=False, nullable=False)
-    is_demo_data = Column(Boolean, default=True, nullable=False)
-    source_url = Column(String(512), nullable=True)
+    is_verified = Column(Boolean, nullable=False, default=False)
+    is_demo_data = Column(Boolean, nullable=False, default=False)
+    source_url = Column(String(1024))
     source_reference = Column(String(255), nullable=False)
-    last_verified_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    source_record_id = Column(String(64), ForeignKey("source_records.id"))
+    last_verified_at = Column(DateTime(timezone=True))
 
-    # Official closure information (Strictly only if confirmed!)
-    is_official_closure_confirmed = Column(Boolean, default=False, nullable=False)
-    closure_details = Column(Text, nullable=True)
-    diversion_route = Column(Text, nullable=True)
+    is_official_closure_confirmed = Column(Boolean, nullable=False, default=False)
+    closure_details = Column(Text)
+    diversion_route = Column(Text)
 
-    # Contractor Assignment
-    assigned_contractor_id = Column(String(64), ForeignKey("contractors.id"), nullable=True)
-    contractor = relationship("Contractor", back_populates="projects")
+    assigned_contractor_id = Column(String(64), ForeignKey("contractors.id"))
+    before_photo_url = Column(String(1024))
+    completion_photo_url = Column(String(1024))
 
-    # Quality & Monitoring Photos
-    before_photo_url = Column(String(512), nullable=True)
-    completion_photo_url = Column(String(512), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow, onupdate=datetime.utcnow)
 
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
-
-    # PostGIS Spatial Index
     __table_args__ = (
         Index("idx_projects_geometry_gist", "geometry", postgresql_using="gist"),
         Index("idx_projects_center_gist", "center_point", postgresql_using="gist"),
+        Index("idx_projects_city_status", "city", "status"),
+        Index("idx_projects_start_date", "start_date"),
     )
 
 
 class ExtensionRequest(Base):
     __tablename__ = "extension_requests"
 
-    id = Column(String(64), primary_key=True)
-    project_id = Column(String(64), ForeignKey("projects.id"), nullable=False, index=True)
+    id = Column(String(64), primary_key=True, default=new_id)
+    project_id = Column(String(64), ForeignKey("projects.id"), nullable=False)
     contractor_id = Column(String(64), ForeignKey("contractors.id"), nullable=False)
     current_deadline = Column(Date, nullable=False)
     proposed_deadline = Column(Date, nullable=False)
     reason = Column(String(64), nullable=False)
     reason_details = Column(Text, nullable=False)
-    evidence_url = Column(String(512), nullable=True)
-    status = Column(SQLEnum(ExtensionStatus), default=ExtensionStatus.PENDING, nullable=False)
-    requested_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    reviewed_by = Column(String(255), nullable=True)
-    reviewed_at = Column(DateTime, nullable=True)
-    reviewer_remarks = Column(Text, nullable=True)
+    evidence_url = Column(String(1024))
+    status = Column(
+        enum_column(ExtensionStatus, "extension_status"),
+        nullable=False,
+        default=ExtensionStatus.PENDING,
+    )
+    requested_at = Column(DateTime(timezone=True), nullable=False,
+                          default=datetime.utcnow)
+    reviewed_by = Column(String(64), ForeignKey("users.id"))
+    reviewed_at = Column(DateTime(timezone=True))
+    reviewer_remarks = Column(Text)
+
+
+class DeadlineCheck(Base):
+    __tablename__ = "deadline_checks"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    project_id = Column(String(64), ForeignKey("projects.id"), nullable=False)
+    contractor_id = Column(String(64), ForeignKey("contractors.id"), nullable=False)
+    confirmed_on_schedule = Column(Boolean, nullable=False)
+    remarks = Column(Text)
+    checked_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
+
+
+class CompletionSubmission(Base):
+    __tablename__ = "completion_submissions"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    project_id = Column(String(64), ForeignKey("projects.id"), nullable=False)
+    contractor_id = Column(String(64), ForeignKey("contractors.id"), nullable=False)
+    evidence_url = Column(String(1024), nullable=False)
+    remarks = Column(Text, nullable=False)
+    submitted_at = Column(DateTime(timezone=True), nullable=False,
+                          default=datetime.utcnow)
+    verified_by = Column(String(64), ForeignKey("users.id"))
+    verified_at = Column(DateTime(timezone=True))
+    approved = Column(Boolean)
 
 
 class InspectionRecord(Base):
     __tablename__ = "inspection_records"
 
-    id = Column(String(64), primary_key=True)
-    project_id = Column(String(64), ForeignKey("projects.id"), nullable=False, index=True)
-    inspection_month = Column(Integer, nullable=False)  # 0 to 12
+    id = Column(String(64), primary_key=True, default=new_id)
+    project_id = Column(String(64), ForeignKey("projects.id"), nullable=False)
+    inspection_month = Column(Integer, nullable=False)
     inspection_date = Column(Date, nullable=False)
-    photo_url = Column(String(512), nullable=False)
+    photo_url = Column(String(1024), nullable=False)
     condition = Column(String(32), nullable=False)
-    issue_detected = Column(Boolean, default=False, nullable=False)
-    issue_type = Column(String(64), nullable=True)
+    issue_detected = Column(Boolean, nullable=False, default=False)
+    issue_type = Column(String(64))
     remarks = Column(Text, nullable=False)
     inspector_name = Column(String(255), nullable=False)
-    location = Column(Geometry(geometry_type="POINT", srid=4326), nullable=False)
+    inspector_id = Column(String(64), ForeignKey("users.id"))
+    location = Column(Geometry("POINT", srid=4326), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "inspection_month",
+                         name="uq_project_inspection_month"),
+    )
 
 
 class RoadDamage(Base):
     __tablename__ = "road_damage"
 
-    id = Column(String(64), primary_key=True)
-    project_id = Column(String(64), ForeignKey("projects.id"), nullable=True)
+    id = Column(String(64), primary_key=True, default=new_id)
+    project_id = Column(String(64), ForeignKey("projects.id"))
     road_name = Column(String(255), nullable=False)
-    location = Column(Geometry(geometry_type="POINT", srid=4326), nullable=False)
+    location = Column(Geometry("POINT", srid=4326), nullable=False)
     damage_type = Column(String(64), nullable=False)
     severity = Column(String(32), nullable=False)
     detected_date = Column(Date, nullable=False)
-    photo_url = Column(String(512), nullable=False)
-    status = Column(String(32), default="REPORTED", nullable=False)
+    photo_url = Column(String(1024))
+    status = Column(String(32), nullable=False, default="REPORTED")
     remarks = Column(Text, nullable=False)
-    reported_by = Column(String(255), nullable=False)
-    assigned_contractor = Column(String(255), nullable=True)
-    repair_deadline = Column(Date, nullable=True)
+    reported_by = Column(String(64), ForeignKey("users.id"))
+    assigned_contractor = Column(String(255))
+    repair_deadline = Column(Date)
+    verified_by = Column(String(64), ForeignKey("users.id"))
+    resolved_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
 
     __table_args__ = (
-        Index("idx_road_damage_location_gist", "location", postgresql_using="gist"),
+        Index("idx_road_damage_location_gist", "location",
+              postgresql_using="gist"),
+        Index("idx_road_damage_status", "status"),
     )
+
+
+class DataSource(Base):
+    __tablename__ = "data_sources"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    name = Column(String(255), nullable=False)
+    organization = Column(String(255), nullable=False)
+    city = Column(String(128), nullable=False, default="Vadodara")
+    source_url = Column(String(1024), nullable=False, unique=True)
+    source_type = Column(String(64), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    check_interval_hours = Column(Integer, nullable=False, default=24)
+    last_checked_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
+
+
+class SyncRun(Base):
+    __tablename__ = "sync_runs"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    source_id = Column(String(64), ForeignKey("data_sources.id"), nullable=False)
+    started_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
+    finished_at = Column(DateTime(timezone=True))
+    status = Column(String(32), nullable=False, default="RUNNING")
+    records_found = Column(Integer, nullable=False, default=0)
+    records_imported = Column(Integer, nullable=False, default=0)
+    error_message = Column(Text)
+
+
+class SourceRecord(Base):
+    __tablename__ = "source_records"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    source_id = Column(String(64), ForeignKey("data_sources.id"), nullable=False)
+    external_id = Column(String(255), nullable=False)
+    title = Column(String(512), nullable=False)
+    source_url = Column(String(1024), nullable=False)
+    published_at = Column(DateTime(timezone=True))
+    raw_content = Column(Text)
+    extracted_data = Column(JSON)
+    verification_status = Column(String(32), nullable=False, default="UNREVIEWED")
+    confidence_score = Column(Integer)
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("source_id", "external_id",
+                         name="uq_source_external_record"),
+    )
+
+
+class NotificationSubscription(Base):
+    __tablename__ = "notification_subscriptions"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    user_id = Column(String(64), ForeignKey("users.id"), nullable=False)
+    city = Column(String(128), nullable=False, default="Vadodara")
+    location = Column(Geometry("POINT", srid=4326))
+    radius_meters = Column(Integer, nullable=False, default=500)
+    push_enabled = Column(Boolean, nullable=False, default=True)
+    email_enabled = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
+
+    __table_args__ = (
+        Index("idx_notification_location_gist", "location",
+              postgresql_using="gist"),
+    )
+
+
+class UserDevice(Base):
+    __tablename__ = "user_devices"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    user_id = Column(String(64), ForeignKey("users.id"), nullable=False)
+    device_token = Column(String(512), unique=True, nullable=False)
+    platform = Column(String(32), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
+
+
+class NotificationDelivery(Base):
+    __tablename__ = "notification_deliveries"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    user_id = Column(String(64), ForeignKey("users.id"), nullable=False)
+    project_id = Column(String(64), ForeignKey("projects.id"), nullable=False)
+    notification_type = Column(String(64), nullable=False)
+    status = Column(
+        enum_column(NotificationStatus, "notification_status"),
+        nullable=False,
+        default=NotificationStatus.PENDING,
+    )
+    scheduled_for = Column(DateTime(timezone=True), nullable=False)
+    sent_at = Column(DateTime(timezone=True))
+    error_message = Column(Text)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "project_id", "notification_type",
+                         name="uq_user_project_notification"),
+    )
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    user_id = Column(String(64), ForeignKey("users.id"), nullable=False)
+    refresh_token_hash = Column(String(255), nullable=False, unique=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
 
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 
-    id = Column(String(64), primary_key=True)
-    user_id = Column(String(64), nullable=False, index=True)
+    id = Column(String(64), primary_key=True, default=new_id)
+    user_id = Column(String(64), nullable=False)
     user_name = Column(String(255), nullable=False)
     user_role = Column(String(32), nullable=False)
-    action = Column(String(64), nullable=False, index=True)
-    entity_type = Column(String(32), nullable=False)
-    entity_id = Column(String(64), nullable=False, index=True)
+    action = Column(String(64), nullable=False)
+    entity_type = Column(String(64), nullable=False)
+    entity_id = Column(String(64), nullable=False)
     summary = Column(Text, nullable=False)
-    old_data = Column(Text, nullable=True)
-    new_data = Column(Text, nullable=True)
-    timestamp = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    old_data = Column(JSON)
+    new_data = Column(JSON)
+    timestamp = Column(DateTime(timezone=True), nullable=False,
+                       default=datetime.utcnow, index=True)
