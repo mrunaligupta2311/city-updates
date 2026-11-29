@@ -3,14 +3,93 @@ import {
   ActivityIndicator, Alert, Keyboard, Linking, ScrollView, StatusBar,
   StyleSheet, Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
-import MapView, { Marker, Polyline, Region } from 'react-native-maps';
+import WebView, { type WebViewProps } from 'react-native-webview';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
+
+
+const LEAFLET_HTML = `<!DOCTYPE html>
+<html><head>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+html,body,#map{height:100%;width:100%;margin:0;background:#e8edf2}
+.leaflet-container{font-family:Arial,sans-serif}
+.pin{border:0;background:transparent}
+.pin span{display:block;width:15px;height:15px;border:3px solid white;border-radius:50%;box-shadow:0 2px 8px #0006}
+.user-pin span{width:16px;height:16px;background:#1685ff;box-shadow:0 0 0 7px #1685ff33}
+</style></head><body><div id="map"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function(){
+ const map=L.map('map').setView([22.3072,73.1812],13);
+ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+  maxZoom:19,attribution:'&copy; OpenStreetMap contributors'
+ }).addTo(map);
+ L.control.zoom({position:'bottomright'}).addTo(map);
+ const layers=L.layerGroup().addTo(map);
+ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ function icon(color,cls){
+  return L.divIcon({className:'pin '+cls,html:'<span style="background:'+color+'"></span>',iconSize:[23,23],iconAnchor:[11,11]});
+ }
+ function send(data){
+  if(window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(data));
+ }
+ function render(d){
+  layers.clearLayers();
+  (d.projects||[]).forEach(p=>{
+   const lat=Number(p.latitude),lng=Number(p.longitude);
+   if(!Number.isFinite(lat)||!Number.isFinite(lng))return;
+   const st=String(p.status||'').toUpperCase();
+   const c=st==='COMPLETED'?'#15966b':st==='ONGOING'?'#e65c4f':'#d99022';
+   const m=L.marker([lat,lng],{icon:icon(c,'project-pin')});
+   m.bindPopup('<b>'+esc(p.project_name)+'</b><br>'+esc(p.affected_road||''));
+   m.on('click',()=>send({type:'project',id:p.id}));
+   layers.addLayer(m);
+  });
+  (d.damages||[]).forEach(x=>{
+   const lat=Number(x.latitude),lng=Number(x.longitude);
+   if(!Number.isFinite(lat)||!Number.isFinite(lng))return;
+   L.marker([lat,lng],{icon:icon('#e53935','damage-pin')})
+    .bindPopup('<b>Road damage</b><br>'+esc(x.severity)+'<br>'+esc(x.road_name)+'<br>'+esc(x.damage_type))
+    .addTo(layers);
+  });
+  if(d.destination){
+   const x=d.destination,lat=Number(x.latitude),lng=Number(x.longitude);
+   if(Number.isFinite(lat)&&Number.isFinite(lng))
+    L.marker([lat,lng],{icon:icon('#2459d3','destination-pin')})
+     .bindPopup(esc(x.name||'Destination')).addTo(layers);
+  }
+  (d.routes||[]).forEach((r,i)=>{
+   const pts=(r.coordinates||[]).map(p=>[Number(p.latitude),Number(p.longitude)]);
+   if(pts.length<2)return;
+   const active=i===d.activeRoute;
+   L.polyline(pts,{color:active?'#2463eb':'#91a5c5',weight:active?6:4,
+    opacity:.9,dashArray:active?null:'7 8'}).addTo(layers);
+  });
+  if(d.location){
+   const x=d.location,lat=Number(x.latitude),lng=Number(x.longitude);
+   if(Number.isFinite(lat)&&Number.isFinite(lng))
+    L.marker([lat,lng],{icon:icon('#1685ff','user-pin')}).addTo(layers);
+  }
+ }
+ function receive(e){
+  let m;try{m=JSON.parse(e.data)}catch(_){return}
+  if(m.type==='update')render(m.data||{});
+  if(m.type==='center')map.setView([m.latitude,m.longitude],m.zoom||15);
+  if(m.type==='fit'&&m.points&&m.points.length)
+   map.fitBounds(L.latLngBounds(m.points.map(p=>[p.latitude,p.longitude])),{padding:[45,45],maxZoom:16});
+ }
+ window.addEventListener('message',receive);
+ document.addEventListener('message',receive);
+ send({type:'ready'});
+})();
+</script></body></html>`;
 
 const API = (process.env.EXPO_PUBLIC_API_URL || 'http://10.0.2.2:8000').replace(/\/$/, '');
 const PHOTON = 'https://photon.komoot.io/api/';
 const OSRM = 'https://router.project-osrm.org/route/v1/driving/';
-const HOME: Region = { latitude: 22.3072, longitude: 73.1812, latitudeDelta: 0.075, longitudeDelta: 0.075 };
+const HOME = { latitude: 22.3072, longitude: 73.1812, zoom: 13 };
 
 type Point = { latitude: number; longitude: number };
 type Place = Point & { name: string; detail?: string };
@@ -46,7 +125,23 @@ async function getJson(url: string) {
 }
 
 function AppContent() {
-  const map = useRef<MapView>(null);
+  const map = useRef<WebView<{}>>(null);
+  const mapReadyRef = useRef(false);
+  const mapQueueRef = useRef<string[]>([]);
+
+  const sendMapCommand = useCallback((payload: object) => {
+    const message = JSON.stringify(payload);
+    if (mapReadyRef.current) map.current?.postMessage(message);
+    else mapQueueRef.current.push(message);
+  }, []);
+
+  const centerMap = useCallback((point: Point, zoom = 15) => {
+    sendMapCommand({ type: 'center', latitude: point.latitude, longitude: point.longitude, zoom });
+  }, [sendMapCommand]);
+
+  const fitMap = useCallback((points: Point[]) => {
+    if (points.length) sendMapCommand({ type: 'fit', points });
+  }, [sendMapCommand]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [location, setLocation] = useState<Place | null>(null);
   const [locationStatus, setLocationStatus] = useState('Location not enabled');
@@ -116,7 +211,7 @@ function AppContent() {
       const point = { latitude: current.coords.latitude, longitude: current.coords.longitude };
       setLocation({ ...point, name: 'My location' });
       setLocationStatus('Using your current location');
-      map.current?.animateToRegion({ ...point, latitudeDelta: 0.02, longitudeDelta: 0.02 }, 650);
+      centerMap(point, 15);
       return { ...point, name: 'My location' };
     } catch (error: any) {
       setLocationStatus('Could not get current location');
@@ -277,9 +372,7 @@ function AppContent() {
       }
       setSelected(null);
       setSearch(place.name);
-      map.current?.fitToCoordinates(options[0].coordinates, {
-        edgePadding: { top: 120, right: 40, bottom: 270, left: 40 }, animated: true,
-      });
+      fitMap(options[0].coordinates);
     } catch (error: any) {
       if (originOverride) {
         setNavInstruction('Automatic rerouting failed. Please stop navigation and calculate directions again.');
@@ -293,9 +386,7 @@ function AppContent() {
     stopNavigation();
     setActiveRoute(index);
     const route = routes[index];
-    if (route) map.current?.fitToCoordinates(route.coordinates, {
-      edgePadding: { top: 120, right: 40, bottom: 270, left: 40 }, animated: true,
-    });
+    if (route) fitMap(route.coordinates);
   }
 
   async function submitAnonymousReport() {
@@ -366,10 +457,7 @@ function AppContent() {
           longitude: position.coords.longitude,
         };
         setLocation({ ...point, name: 'My location' });
-        map.current?.animateCamera({
-          center: point, heading: position.coords.heading || 0,
-          pitch: 48, zoom: 17,
-        }, { duration: 700 });
+        centerMap(point, 17);
 
         const distanceMeters = (a: Point, b: Point) => {
           const rad = (n: number) => n * Math.PI / 180;
@@ -459,7 +547,7 @@ function AppContent() {
     navDestinationRef.current = null;
     offRouteCountRef.current = 0;
     reroutingRef.current = false;
-    map.current?.animateCamera({ pitch: 0, zoom: 15 }, { duration: 500 });
+    if (location) centerMap(location, 15);
   }
 
   const color = (status: string) =>
@@ -522,25 +610,38 @@ function AppContent() {
       </View>
 
       <View style={styles.mapArea}>
-        <MapView ref={map} style={StyleSheet.absoluteFill} initialRegion={HOME}
-          showsUserLocation={!!location} showsMyLocationButton={false}
-          showsCompass toolbarEnabled={false}>
-          {visible.map(p => <Marker key={String(p.id)}
-            coordinate={{ latitude: Number(p.latitude), longitude: Number(p.longitude) }}
-            pinColor={color(p.status?.toUpperCase())} title={p.project_name}
-            description={p.affected_road}
-            onPress={() => { stopNavigation(); setSelected(p); setRoutes([]); setDestination(null); }} />)}
-          {damages.map(d => <Marker key={`damage-${d.id}`}
-            coordinate={{ latitude: Number(d.latitude), longitude: Number(d.longitude) }}
-            pinColor="#E53935" title={`Road damage · ${d.severity}`}
-            description={`${d.road_name} · ${d.damage_type}`} />)}
-          {destination && <Marker coordinate={destination} title={destination.name} pinColor="#2459D3" />}
-          {routes.map((r, i) => <Polyline key={i} coordinates={r.coordinates}
-            strokeColor={i === activeRoute ? '#2463EB' : '#91A5C5'}
-            strokeWidth={i === activeRoute ? 6 : 4}
-            lineDashPattern={i === activeRoute ? undefined : [5, 5]}
-            zIndex={i === activeRoute ? 3 : 1} />)}
-        </MapView>
+        <WebView
+          ref={map}
+          style={StyleSheet.absoluteFill}
+          originWhitelist={['*']}
+          source={{ html: LEAFLET_HTML }}
+          javaScriptEnabled
+          domStorageEnabled
+          onMessage={(event: import('react-native-webview').WebViewMessageEvent) => {
+            try {
+              const message = JSON.parse(event.nativeEvent.data);
+              if (message.type === 'ready') {
+                mapReadyRef.current = true;
+                mapQueueRef.current.splice(0).forEach(item => map.current?.postMessage(item));
+                map.current?.postMessage(JSON.stringify({
+                  type: 'update',
+                  data: { projects: visible, damages, destination, routes, activeRoute, location }
+                }));
+              } else if (message.type === 'project') {
+                const project = visible.find(p => String(p.id) === String(message.id));
+                if (project) {
+                  stopNavigation();
+                  setSelected(project);
+                  setRoutes([]);
+                  setDestination(null);
+                }
+              }
+            } catch {}
+          }}
+          scrollEnabled={false}
+          bounces={false}
+          overScrollMode="never"
+        />
         <View style={styles.mapTag}><View style={styles.dot} />
           <Text style={styles.mapTagText}>MAP VIEW</Text></View>
         <TouchableOpacity style={styles.mapLocate} onPress={locate}>
@@ -646,10 +747,7 @@ function AppContent() {
           {visible.length === 0 ? <Text style={styles.empty}>No verified project locations available right now.</Text> :
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               {visible.map(p => <TouchableOpacity key={String(p.id)} style={styles.projectCard}
-                onPress={() => { setSelected(p); map.current?.animateToRegion({
-                  latitude: Number(p.latitude), longitude: Number(p.longitude),
-                  latitudeDelta: .015, longitudeDelta: .015,
-                }, 500); }}>
+                onPress={() => { setSelected(p); centerMap({ latitude: Number(p.latitude), longitude: Number(p.longitude) }, 15); }}>
                 <Text style={{ color: color(p.status?.toUpperCase()), fontWeight: '900', fontSize: 10 }}>
                   {p.status}
                 </Text>
