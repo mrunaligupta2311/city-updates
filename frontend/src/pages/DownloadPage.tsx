@@ -10,7 +10,7 @@ import {
   Construction,
 } from 'lucide-react';
 
-const APK_URL = '/api/download';
+const APK_URL = 'https://github.com/mrunaligupta2311/city-updates/releases/latest/download/City-Updates.apk';
 
 export default function DownloadPage() {
   return (
