@@ -29,6 +29,7 @@ html,body,#map{height:100%;width:100%;margin:0;background:#e8edf2}
  }).addTo(map);
  L.control.zoom({position:'bottomright'}).addTo(map);
  const layers=L.layerGroup().addTo(map);
+ map.on('click',e=>send({type:'map-click',latitude:e.latlng.lat,longitude:e.latlng.lng}));
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  function icon(color,cls){
   return L.divIcon({className:'pin '+cls,html:'<span style="background:'+color+'"></span>',iconSize:[23,23],iconAnchor:[11,11]});
@@ -108,6 +109,7 @@ type NavigationStep = {
 type RouteOption = {
   coordinates: Point[]; distance: number; duration: number;
   damageCount: number; riskScore: number; steps: NavigationStep[];
+  impactedProjects: Project[]; damagedRoads: DamageReport[];
 };
 type DamageReport = {
   id: string | number; road_name: string; damage_type: string;
@@ -167,6 +169,7 @@ function AppContent() {
   const [manualOrigin, setManualOrigin] = useState<Place | null>(null);
   const [places, setPlaces] = useState<Place[]>([]);
   const [searching, setSearching] = useState(false);
+  const [pickingPin, setPickingPin] = useState(false);
   const [destination, setDestination] = useState<Place | null>(null);
   const [routes, setRoutes] = useState<RouteOption[]>([]);
   const [activeRoute, setActiveRoute] = useState(0);
@@ -256,7 +259,7 @@ function AppContent() {
       // Primary geocoder: Photon.
       try {
         const data = await getJson(
-          `${PHOTON}?q=${encodeURIComponent(value)}&limit=8&lang=en`
+          `${PHOTON}?q=${encodeURIComponent(value)}&limit=15&lang=en${location ? `&lat=${location.latitude}&lon=${location.longitude}&zoom=14` : ''}`
         );
         found = (data.features || []).map((f: any) => {
           const props = f.properties || {};
@@ -292,8 +295,20 @@ function AppContent() {
         );
       }
 
+      if (location && found.length) {
+        const rad = (n: number) => n * Math.PI / 180;
+        const distance = (a: Point, b: Point) => {
+          const dLat = rad(b.latitude - a.latitude);
+          const dLng = rad(b.longitude - a.longitude);
+          const x = Math.sin(dLat / 2) ** 2 +
+            Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) *
+            Math.sin(dLng / 2) ** 2;
+          return 6371000 * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+        };
+        found.sort((a, b) => distance(location, a) - distance(location, b));
+      }
       setPlaces(found);
-      if (!found.length) Alert.alert('No results', 'Try another place name or add a city/country.');
+      if (!found.length) Alert.alert('No results', 'Try a place, road, landmark or locality/area name.');
     } catch (error: any) {
       Alert.alert('Search unavailable', error.message || 'Please try again later.');
     } finally {
@@ -347,6 +362,8 @@ function AppContent() {
         duration: Number(r.duration),
         damageCount: 0,
         riskScore: 0,
+        impactedProjects: [],
+        damagedRoads: [],
         steps: [
           ...(r.legs || []).flatMap((leg: any) =>
             (leg.steps || []).map((step: any) => {
@@ -384,29 +401,47 @@ function AppContent() {
           const last = route.coordinates[route.coordinates.length - 1];
           if (sampled[sampled.length - 1] !== last) sampled.push(last);
 
-          const response = await fetch(`${API}/api/road-damage/route-impact`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              route_coordinates: sampled.map(point => [
-                point.longitude, point.latitude,
-              ]),
-              buffer_meters: 300,
-              city: 'Vadodara',
-            }),
-          });
-          const result = await response.json().catch(() => ({}));
-          if (!response.ok) {
-            throw new Error(result.detail || `Route impact failed (${response.status})`);
+          const coordinates = sampled.map(point => [point.longitude, point.latitude]);
+          try {
+            const response = await fetch(`${API}/api/road-damage/route-impact`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ route_coordinates: coordinates, buffer_meters: 300, city: 'Vadodara' }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error('Road damage API unavailable');
+            route.damagedRoads = result.damaged_roads || [];
+            route.damageCount = Number(result.count ?? route.damagedRoads.length);
+          } catch {
+            const fallbackStride = Math.max(1, Math.floor(route.coordinates.length / 80));
+            const fallbackSample = route.coordinates.filter((_, i) => i % fallbackStride === 0);
+            route.damagedRoads = damages.filter(d => fallbackSample.some(point => meters(point, d) <= 300));
+            route.damageCount = route.damagedRoads.length;
           }
 
-          const reports: DamageReport[] = result.damaged_roads || [];
-          route.damageCount = Number(result.count ?? reports.length);
-          route.riskScore = reports.reduce((sum, report) => {
+          try {
+            const response = await fetch(`${API}/api/projects/route-impact`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ route_coordinates: coordinates, buffer_meters: 300, city: 'Vadodara' }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error('Construction API unavailable');
+            route.impactedProjects = result.impacts || [];
+          } catch {
+            const fallbackStride = Math.max(1, Math.floor(route.coordinates.length / 80));
+            const fallbackSample = route.coordinates.filter((_, i) => i % fallbackStride === 0);
+            route.impactedProjects = projects.filter(project =>
+              fallbackSample.some(point => meters(point, project) <= 300)
+            );
+          }
+
+          const damageRisk = route.damagedRoads.reduce((sum, report) => {
             const severity = String(report.severity || '').toUpperCase();
             return sum + (['HIGH', 'CRITICAL'].includes(severity) ? 3 :
               severity === 'MEDIUM' ? 2 : 1);
           }, 0);
+          route.riskScore = damageRisk + route.impactedProjects.length * 3;
         } catch {
           // Fallback: compare against the publicly loaded damage markers.
           const stride = Math.max(1, Math.floor(route.coordinates.length / 80));
@@ -414,12 +449,15 @@ function AppContent() {
           const nearby = damages.filter(d =>
             sample.some(point => meters(point, d) <= 300)
           );
+          route.damagedRoads = nearby;
+          route.impactedProjects = projects.filter(project => sample.some(point => meters(point, project) <= 300));
           route.damageCount = nearby.length;
-          route.riskScore = nearby.reduce((sum, d) => {
+          const damageRisk = nearby.reduce((sum, d) => {
             const severity = String(d.severity || '').toUpperCase();
             return sum + (['HIGH', 'CRITICAL'].includes(severity) ? 3 :
               severity === 'MEDIUM' ? 2 : 1);
           }, 0);
+          route.riskScore = damageRisk + route.impactedProjects.length * 3;
         }
       }));
       options.sort((a, b) => a.riskScore - b.riskScore || a.duration - b.duration);
@@ -677,7 +715,7 @@ function AppContent() {
           <Text style={styles.searchIcon}>A</Text>
           <TextInput style={styles.searchInput} placeholder="From: My location"
             placeholderTextColor="#929DB0" value={fromSearch}
-            onChangeText={v => onSearch(v, 'FROM')} returnKeyType="search"
+            onFocus={() => setSearchTarget('FROM')} onChangeText={v => onSearch(v, 'FROM')} returnKeyType="search"
             onSubmitEditing={() => fromSearch.trim().length >= 2 && searchPlaces(fromSearch.trim())} />
           <TouchableOpacity onPress={() => {
             setManualOrigin(null); setFromSearch(''); setPlaces([]); setRoutes([]); setDestination(null);
@@ -686,7 +724,7 @@ function AppContent() {
         <View style={[styles.searchBox, { marginTop: 7 }]}>
           <Text style={styles.searchIcon}>B</Text>
           <TextInput style={styles.searchInput} placeholder="To: Search destination"
-            placeholderTextColor="#929DB0" value={search} onChangeText={v => onSearch(v, 'TO')}
+            placeholderTextColor="#929DB0" value={search} onFocus={() => setSearchTarget('TO')} onChangeText={v => onSearch(v, 'TO')}
             returnKeyType="search"
             onSubmitEditing={() => search.trim().length >= 2 && searchPlaces(search.trim())} />
           {searching ? <ActivityIndicator size="small" color="#2459D3" /> :
@@ -734,7 +772,7 @@ function AppContent() {
             'Map network error',
             `HTTP ${event.nativeEvent.statusCode}: ${event.nativeEvent.description || 'Request failed'}`
           )}
-          onMessage={(event: import('react-native-webview').WebViewMessageEvent) => {
+          onMessage={async (event: import('react-native-webview').WebViewMessageEvent) => {
             try {
               const message = JSON.parse(event.nativeEvent.data);
               if (message.type === 'ready') {
@@ -744,6 +782,15 @@ function AppContent() {
                   type: 'update',
                   data: { projects: projects.filter(p => filter === 'ALL' || p.status?.toUpperCase() === filter), damages, destination, origin: manualOrigin, routes, activeRoute, location }
                 }));
+              } else if (message.type === 'map-click' && pickingPin) {
+                const point = { latitude: Number(message.latitude), longitude: Number(message.longitude) };
+                if (!Number.isFinite(point.latitude) || !Number.isFinite(point.longitude)) return;
+                setPickingPin(false);
+                const reverse = await fetch(`https://photon.komoot.io/reverse?lat=${point.latitude}&lon=${point.longitude}&lang=en`);
+                const result = await reverse.json();
+                const feature = result.features?.[0]?.properties || {};
+                const name = [feature.name, feature.street, feature.district, feature.city || feature.town].filter(Boolean).join(', ') || 'Selected map location';
+                selectPlace({ ...point, name, detail: name });
               } else if (message.type === 'project') {
                 const project = visible.find(p => String(p.id) === String(message.id));
                 if (project) {
@@ -761,9 +808,13 @@ function AppContent() {
         />
         <View style={styles.mapTag}><View style={styles.dot} />
           <Text style={styles.mapTagText}>MAP VIEW</Text></View>
+        <TouchableOpacity style={[styles.mapLocate, { bottom: 65 }]} onPress={() => setPickingPin(v => !v)}>
+          <Text style={styles.mapLocateText}>{pickingPin ? '✕' : '⌖'}</Text>
+        </TouchableOpacity>
         <TouchableOpacity style={styles.mapLocate} onPress={locate}>
           <Text style={styles.mapLocateText}>◎</Text>
         </TouchableOpacity>
+        {pickingPin && <View style={[styles.mapTag, { top: 42, left: 12, right: "auto" }]}><Text style={styles.mapTagText}>TAP MAP TO SELECT {searchTarget}</Text></View>}
       </View>
 
       <View style={styles.panel}>
@@ -839,6 +890,22 @@ function AppContent() {
             {active.damageCount ? `${active.damageCount} reported damage location(s) near this route.` :
               'No reported damage found near this route.'} Live traffic is unavailable.
           </Text>
+          <ScrollView style={{ maxHeight: 145 }} nestedScrollEnabled>
+          <Text style={styles.subheading}>Construction on this route ({active.impactedProjects.length})</Text>
+          {active.impactedProjects.length ? active.impactedProjects.map((item, i) => (
+            <View key={String(item.id || i)} style={styles.impactItem}>
+              <Text style={styles.projectTitle}>{item.project_name || 'Verified roadwork'}</Text>
+              <Text style={styles.projectRoad}>{item.affected_road || 'Vadodara'} · {item.status || 'Status unavailable'}</Text>
+            </View>
+          )) : <Text style={styles.empty}>No verified construction detected on this route.</Text>}
+          <Text style={[styles.subheading, { marginTop: 9 }]}>Road issues ({active.damagedRoads.length})</Text>
+          {active.damagedRoads.length ? active.damagedRoads.map((item, i) => (
+            <View key={String(item.id || i)} style={styles.impactItem}>
+              <Text style={styles.projectTitle}>{item.road_name || item.damage_type || 'Reported road issue'}</Text>
+              <Text style={styles.projectRoad}>{item.damage_type} · {item.severity} · {item.status || 'Reported'}</Text>
+            </View>
+          )) : <Text style={styles.empty}>No reported road issues detected on this route.</Text>}
+          </ScrollView>
           {navigating ? <>
             <Text style={styles.navInstruction}>{navInstruction}</Text>
             <TouchableOpacity style={styles.stopButton} onPress={stopNavigation}>
@@ -941,7 +1008,7 @@ const styles = StyleSheet.create({
   mapTagText: { color: '#4A5870', fontSize: 9, fontWeight: '900', letterSpacing: .8 },
   mapLocate: { position: 'absolute', right: 13, bottom: 15, width: 42, height: 42, borderRadius: 14, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', elevation: 3 },
   mapLocateText: { color: '#2459D3', fontSize: 23 },
-  panel: { paddingHorizontal: 15, paddingTop: 14, paddingBottom: 8, maxHeight: 300, minHeight: 125, backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: '#E9EDF3' },
+  panel: { paddingHorizontal: 15, paddingTop: 14, paddingBottom: 8, maxHeight: 360, minHeight: 125, backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: '#E9EDF3' },
   panelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   eyebrow: { color: '#2459D3', fontSize: 9, fontWeight: '900', letterSpacing: 1.2, marginBottom: 4 },
   panelTitle: { color: '#17243B', fontSize: 16, fontWeight: '900', flexShrink: 1 },
@@ -956,6 +1023,7 @@ const styles = StyleSheet.create({
   routeTitleActive: { color: '#2459D3' },
   routeMeta: { color: '#7D899B', fontSize: 9, marginTop: 4 },
   disclaimer: { color: '#9AA4B3', fontSize: 9, marginTop: 7 },
+  impactItem: { paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#EEF1F5' },
   empty: { color: '#8792A5', fontSize: 11, marginVertical: 10 },
   projectCard: { width: 185, padding: 11, marginRight: 9, marginTop: 11, borderRadius: 12, borderWidth: 1, borderColor: '#E8EDF4' },
   projectTitle: { color: '#26354B', fontSize: 11, fontWeight: '800', marginTop: 7, lineHeight: 15 },
