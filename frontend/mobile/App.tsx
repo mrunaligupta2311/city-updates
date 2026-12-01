@@ -1,3 +1,4 @@
+import { initializeDeviceRegistration } from "./deviceRegistration";
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, Keyboard, Linking, ScrollView, StatusBar,
@@ -124,13 +125,22 @@ type CivicUpdate = {
 };
 
 async function getJson(url: string) {
-  const response = await fetch(url);
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'CityUpdates/1.0 (Android)',
+    },
+  });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.detail || body.message || `Request failed (${response.status})`);
   return body;
 }
 
 function AppContent() {
+  useEffect(() => {
+    initializeDeviceRegistration();
+  }, []);
+
   const map = useRef<WebView<{}>>(null);
   const mapReadyRef = useRef(false);
   const mapQueueRef = useRef<string[]>([]);
@@ -241,25 +251,54 @@ function AppContent() {
   async function searchPlaces(value: string) {
     setSearching(true);
     try {
-      // Global search: no Vadodara restriction or fixed geographic bias.
-      const data = await getJson(`${PHOTON}?q=${encodeURIComponent(value)}&limit=8&lang=en`);
-      const found = (data.features || []).map((f: any) => {
-        const props = f.properties || {};
-        const name = props.name || props.street || props.city || props.county || 'Place';
-        const detail = [props.street && props.street !== name ? props.street : null,
-          props.city, props.state, props.country].filter(Boolean)
-          .filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(', ');
-        return {
-          name, detail,
-          longitude: Number(f.geometry?.coordinates?.[0]),
-          latitude: Number(f.geometry?.coordinates?.[1]),
-        };
-      }).filter((p: Place) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
+      let found: Place[] = [];
+
+      // Primary geocoder: Photon.
+      try {
+        const data = await getJson(
+          `${PHOTON}?q=${encodeURIComponent(value)}&limit=8&lang=en`
+        );
+        found = (data.features || []).map((f: any) => {
+          const props = f.properties || {};
+          const name = props.name || props.street || props.city || props.county || 'Place';
+          const detail = [
+            props.street && props.street !== name ? props.street : null,
+            props.city, props.state, props.country
+          ].filter(Boolean).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join(', ');
+
+          return {
+            name, detail,
+            longitude: Number(f.geometry?.coordinates?.[0]),
+            latitude: Number(f.geometry?.coordinates?.[1]),
+          };
+        }).filter((p: Place) => Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
+      } catch {
+        // Fallback below.
+      }
+
+      // Fallback geocoder: OpenStreetMap Nominatim.
+      if (!found.length) {
+        const data = await getJson(
+          `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&accept-language=en&q=${encodeURIComponent(value)}`
+        );
+
+        found = (data || []).map((item: any) => ({
+          name: item.name || item.display_name?.split(',')[0] || 'Place',
+          detail: item.display_name || '',
+          latitude: Number(item.lat),
+          longitude: Number(item.lon),
+        })).filter((p: Place) =>
+          Number.isFinite(p.latitude) && Number.isFinite(p.longitude)
+        );
+      }
+
       setPlaces(found);
       if (!found.length) Alert.alert('No results', 'Try another place name or add a city/country.');
     } catch (error: any) {
-      Alert.alert('Search unavailable', error.message || 'Please try again.');
-    } finally { setSearching(false); }
+      Alert.alert('Search unavailable', error.message || 'Please try again later.');
+    } finally {
+      setSearching(false);
+    }
   }
 
   function onSearch(value: string, target: 'FROM' | 'TO' = 'TO') {
@@ -268,7 +307,7 @@ function AppContent() {
     else setSearch(value);
     setPlaces([]);
     if (timer.current) clearTimeout(timer.current);
-    if (value.trim().length >= 2) timer.current = setTimeout(() => searchPlaces(value.trim()), 550);
+    if (value.trim().length >= 2) timer.current = setTimeout(() => searchPlaces(value.trim()), 1000);
   }
 
   function selectPlace(place: Place) {
@@ -600,6 +639,22 @@ function AppContent() {
   const visible = projects.filter(p => filter === 'ALL' || p.status?.toUpperCase() === filter);
   const active = routes[activeRoute];
 
+  // Keep all map markers synchronized whenever location or map data changes.
+  useEffect(() => {
+    sendMapCommand({
+      type: 'update',
+      data: {
+        projects: projects.filter(p => filter === 'ALL' || p.status?.toUpperCase() === filter),
+        damages,
+        destination,
+        origin: manualOrigin,
+        routes,
+        activeRoute,
+        location,
+      },
+    });
+  }, [visible, damages, destination, manualOrigin, routes, activeRoute, location, sendMapCommand]);
+
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
       <StatusBar barStyle="dark-content" />
@@ -671,6 +726,14 @@ function AppContent() {
           source={{ html: LEAFLET_HTML }}
           javaScriptEnabled
           domStorageEnabled
+          onError={(event) => Alert.alert(
+            'Map loading error',
+            event.nativeEvent.description || 'WebView could not load the map.'
+          )}
+          onHttpError={(event) => Alert.alert(
+            'Map network error',
+            `HTTP ${event.nativeEvent.statusCode}: ${event.nativeEvent.description || 'Request failed'}`
+          )}
           onMessage={(event: import('react-native-webview').WebViewMessageEvent) => {
             try {
               const message = JSON.parse(event.nativeEvent.data);
@@ -679,7 +742,7 @@ function AppContent() {
                 mapQueueRef.current.splice(0).forEach(item => map.current?.postMessage(item));
                 map.current?.postMessage(JSON.stringify({
                   type: 'update',
-                  data: { projects: visible, damages, destination, origin: manualOrigin, routes, activeRoute, location }
+                  data: { projects: projects.filter(p => filter === 'ALL' || p.status?.toUpperCase() === filter), damages, destination, origin: manualOrigin, routes, activeRoute, location }
                 }));
               } else if (message.type === 'project') {
                 const project = visible.find(p => String(p.id) === String(message.id));

@@ -387,3 +387,40 @@ class AuditLog(Base):
     new_data = Column(JSON)
     timestamp = Column(DateTime(timezone=True), nullable=False,
                        default=datetime.utcnow, index=True)
+
+
+class DeviceInstallation(Base):
+    __tablename__ = "device_installations"
+
+    installation_id = Column(String(64), primary_key=True)
+    city = Column(String(128), nullable=False, default="Vadodara")
+    platform = Column(String(32), nullable=False, default="unknown")
+    push_token = Column(String(512), nullable=True, unique=True)
+    notifications_enabled = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False,
+                        default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class DeviceNotificationDelivery(Base):
+    __tablename__ = "device_notification_deliveries"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    installation_id = Column(
+        String(64), ForeignKey("device_installations.installation_id"),
+        nullable=False
+    )
+    project_id = Column(String(64), ForeignKey("projects.id"), nullable=False)
+    notification_type = Column(String(64), nullable=False)
+    status = Column(String(32), nullable=False, default="PENDING")
+    scheduled_for = Column(DateTime(timezone=True), nullable=False)
+    sent_at = Column(DateTime(timezone=True))
+    error_message = Column(Text)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "installation_id", "project_id", "notification_type",
+            name="uq_device_project_notification"
+        ),
+    )

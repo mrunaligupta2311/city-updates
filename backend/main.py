@@ -24,8 +24,8 @@ from sqlalchemy import select, insert, update, delete, func, and_
 from sqlalchemy.exc import IntegrityError
 
 from config import settings
-from database import SessionLocal
-from models import Base
+from database import SessionLocal, engine
+from models import Base, DeviceInstallation
 from security import (
     hash_password, verify_password, hash_token,
     create_access_token, create_refresh_token,
@@ -114,6 +114,19 @@ class SubscriptionInput(BaseModel):
 class DeviceInput(BaseModel):
     device_token: str = Field(min_length=10, max_length=512)
     platform: str = Field(min_length=2, max_length=32)
+
+class DevicePushInput(BaseModel):
+    push_token: str = Field(min_length=10, max_length=512)
+    notifications_enabled: bool = True
+
+
+class DeviceInstallationInput(BaseModel):
+    installation_id: str = Field(min_length=16, max_length=64)
+    city: str = Field(min_length=2, max_length=128)
+    platform: str = Field(default="unknown", max_length=32)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
 
 class DamageInput(BaseModel):
     road_name: str = Field(min_length=2, max_length=255)
@@ -679,6 +692,100 @@ def get_damage_report(report_id: str):
         result["longitude"] = row["longitude"]
         return result
 
+
+# ---------------- ANONYMOUS DEVICE REGISTRATION ----------------
+
+
+@app.post("/api/device-installations")
+def register_installation(payload: DeviceInstallationInput):
+    with SessionLocal() as db:
+        device = db.get(DeviceInstallation, payload.installation_id)
+
+        # Existing installation: never change its locked city.
+        if device:
+            device.platform = payload.platform
+            db.commit()
+            db.refresh(device)
+            return {
+                "message": "Existing device verified.",
+                "installation_id": device.installation_id,
+                "city": device.city,
+                "city_verified": True,
+                "notifications_enabled": device.notifications_enabled,
+            }
+
+        # New installation requires GPS coordinates.
+        if payload.latitude is None or payload.longitude is None:
+            raise HTTPException(400, "GPS coordinates required.")
+
+        try:
+            response = requests.get(
+                "https://nominatim.openstreetmap.org/reverse",
+                params={
+                    "format": "jsonv2",
+                    "lat": payload.latitude,
+                    "lon": payload.longitude,
+                    "zoom": 12,
+                },
+                headers={"User-Agent": "CityUpdates/1.0"},
+                timeout=12,
+            )
+            response.raise_for_status()
+            address = response.json().get("address", {})
+        except Exception:
+            raise HTTPException(503, "City verification service unavailable.")
+
+        state = str(address.get("state", "")).strip().lower()
+        city_values = [
+            address.get(key, "")
+            for key in (
+                "city", "town", "municipality", "district",
+                "county", "state_district"
+            )
+        ]
+        is_vadodara = any(
+            "vadodara" in str(value).lower()
+            for value in city_values
+        )
+
+        if state != "gujarat" or not is_vadodara:
+            raise HTTPException(
+                403,
+                "City Updates is currently available only in Vadodara."
+            )
+
+        device = DeviceInstallation(
+            installation_id=payload.installation_id,
+            city="Vadodara",
+            platform=payload.platform,
+            notifications_enabled=False,
+        )
+        db.add(device)
+        db.commit()
+        db.refresh(device)
+
+        return {
+            "message": "City successfully verified and locked.",
+            "installation_id": device.installation_id,
+            "city": "Vadodara",
+            "city_verified": True,
+            "notifications_enabled": False,
+        }
+
+
+@app.put("/api/device-installations/{installation_id}/push")
+def update_device_push(installation_id: str, payload: DevicePushInput):
+    with SessionLocal() as db:
+        device = db.get(DeviceInstallation, installation_id)
+        if not device:
+            raise HTTPException(404, "Device installation not found.")
+
+        device.push_token = payload.push_token
+        device.notifications_enabled = payload.notifications_enabled
+        db.commit()
+
+        return {"message": "Device notification settings updated."}
+
 # ---------------- NOTIFICATION PREFERENCES ----------------
 
 @app.get("/api/notifications/subscription")
@@ -1061,6 +1168,7 @@ from scheduler import start_scheduler, stop_scheduler
 
 @app.on_event("startup")
 def startup_event():
+    DeviceInstallation.__table__.create(bind=engine, checkfirst=True)
     start_scheduler()
 
 @app.on_event("shutdown")
