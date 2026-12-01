@@ -10,8 +10,7 @@ import {
   Construction,
 } from 'lucide-react';
 
-const APK_URL =
-  'https://expo.dev/artifacts/eas/e5QMayQrJrLkzplc4hxX_X_VEZd2QnSrJS5VhjKwHHI.apk';
+const APK_URL = '/api/download';
 
 export default function DownloadPage() {
   return (
