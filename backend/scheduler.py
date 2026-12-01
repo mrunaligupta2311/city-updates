@@ -213,7 +213,7 @@ def start_scheduler():
         id="vmc_government_source_sync",
         replace_existing=True,
         max_instances=1,
-        next_run_time=datetime.now(timezone.utc),
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=60),
     )
     scheduler.start()
 
