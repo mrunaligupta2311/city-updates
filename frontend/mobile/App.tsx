@@ -351,7 +351,7 @@ function AppContent() {
     setBusy(true);
     setPlaces([]);
     try {
-      const url = `${OSRM}${origin.longitude},${origin.latitude};${place.longitude},${place.latitude}?alternatives=true&steps=true&overview=full&geometries=geojson`;
+      const url = `${OSRM}${origin.longitude},${origin.latitude};${place.longitude},${place.latitude}?alternatives=3&steps=true&overview=full&geometries=geojson`;
       const data = await getJson(url);
       if (!data.routes?.length) throw new Error('No driving route found for this destination.');
       const options: RouteOption[] = data.routes.map((r: any) => ({
@@ -732,6 +732,26 @@ function AppContent() {
               setSearch(''); setPlaces([]); setRoutes([]); setDestination(null);
             }}><Text style={styles.clear}>✕</Text></TouchableOpacity> : null}
         </View>
+        <View style={styles.pinActions}>
+          <TouchableOpacity
+            style={styles.pinAction}
+            onPress={() => {
+              Keyboard.dismiss();
+              setSearchTarget('FROM');
+              setPickingPin(true);
+            }}>
+            <Text style={styles.pinActionText}>⌖ Pin A on map</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.pinAction}
+            onPress={() => {
+              Keyboard.dismiss();
+              setSearchTarget('TO');
+              setPickingPin(true);
+            }}>
+            <Text style={styles.pinActionText}>⌖ Pin B on map</Text>
+          </TouchableOpacity>
+        </View>
         {places.length > 0 && <View style={styles.results}>
           <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
             {places.map((place, i) => <TouchableOpacity key={`${place.latitude}-${place.longitude}-${i}`}
@@ -881,14 +901,34 @@ function AppContent() {
             {routes.map((r, i) => <TouchableOpacity key={i} onPress={() => chooseRoute(i)}
               style={[styles.routeChoice, activeRoute === i && styles.routeActive]}>
               <Text style={[styles.routeTitle, activeRoute === i && styles.routeTitleActive]}>
-                {i === 0 ? 'Best route' : `Alternative ${i}`}
+                {i === 0 ? 'Safer route' : `Alternative ${i}`}
               </Text>
-              <Text style={styles.routeMeta}>{(r.distance / 1000).toFixed(1)} km · {Math.round(r.duration / 60)} min</Text>
+              <Text style={styles.routeMeta}>
+                {(r.distance / 1000).toFixed(1)} km · {Math.round(r.duration / 60)} min
+              </Text>
+              <Text style={styles.routeMeta}>
+                {r.damageCount} road issues · {r.impactedProjects.length} roadworks
+              </Text>
             </TouchableOpacity>)}
           </ScrollView>
+          <View style={styles.routeSummary}>
+            <View style={styles.routeSummaryItem}>
+              <Text style={styles.routeSummaryNumber}>{active.damageCount}</Text>
+              <Text style={styles.routeSummaryLabel}>Road issues</Text>
+            </View>
+            <View style={styles.routeSummaryItem}>
+              <Text style={styles.routeSummaryNumber}>
+                {active.damagedRoads.filter(x => String(x.damage_type).toUpperCase().includes('POTHOLE')).length}
+              </Text>
+              <Text style={styles.routeSummaryLabel}>Potholes</Text>
+            </View>
+            <View style={styles.routeSummaryItem}>
+              <Text style={styles.routeSummaryNumber}>{active.impactedProjects.length}</Text>
+              <Text style={styles.routeSummaryLabel}>Construction</Text>
+            </View>
+          </View>
           <Text style={styles.disclaimer}>
-            {active.damageCount ? `${active.damageCount} reported damage location(s) near this route.` :
-              'No reported damage found near this route.'} Live traffic is unavailable.
+            Counts represent reported road damage and verified construction within 300 metres of the selected route. Unreported issues may not appear.
           </Text>
           <ScrollView style={{ maxHeight: 145 }} nestedScrollEnabled>
           <Text style={styles.subheading}>Construction on this route ({active.impactedProjects.length})</Text>
@@ -986,6 +1026,13 @@ const styles = StyleSheet.create({
   gpsButton: { backgroundColor: '#EEF4FF', borderRadius: 20, paddingHorizontal: 13, paddingVertical: 10, minWidth: 104, alignItems: 'center' },
   gpsText: { color: '#2459D3', fontWeight: '800', fontSize: 11 },
   searchWrap: { paddingHorizontal: 14, zIndex: 10 },
+  pinActions: { flexDirection: 'row', gap: 8, marginTop: 7 },
+  pinAction: { flex: 1, borderWidth: 1, borderColor: '#D9E1EE', borderRadius: 9, paddingVertical: 7, alignItems: 'center' },
+  pinActionText: { color: '#2459D3', fontSize: 10, fontWeight: '800' },
+  routeSummary: { flexDirection: 'row', justifyContent: 'space-around', backgroundColor: '#F5F7FB', borderRadius: 11, paddingVertical: 10, marginTop: 9 },
+  routeSummaryItem: { alignItems: 'center', flex: 1 },
+  routeSummaryNumber: { color: '#17243B', fontSize: 18, fontWeight: '900' },
+  routeSummaryLabel: { color: '#7D899B', fontSize: 9, marginTop: 3 },
   searchBox: { minHeight: 49, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 13, borderRadius: 14, backgroundColor: '#F5F7FB', borderWidth: 1, borderColor: '#E7ECF4' },
   searchIcon: { color: '#2459D3', fontSize: 24 },
   searchInput: { flex: 1, color: '#17243B', fontSize: 13, paddingVertical: 11 },
