@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 
 from config import settings
 from database import SessionLocal, engine
-from models import Base, DeviceInstallation
+from models import Base, DeviceInstallation, SourceRecordNotification
 from security import (
     hash_password, verify_password, hash_token,
     create_access_token, create_refresh_token,
@@ -530,7 +530,58 @@ def route_impact(payload: RouteImpactInput):
             )
             impacts.append(item)
 
+        source_records = table("source_records")
+        data_sources = table("data_sources")
+        source_rows = db.execute(
+            select(
+                source_records.c.id,
+                source_records.c.title,
+                source_records.c.source_url,
+                source_records.c.raw_content,
+                source_records.c.extracted_data,
+                source_records.c.verification_status,
+                data_sources.c.name.label("source_name"),
+                data_sources.c.last_checked_at,
+            )
+            .join(data_sources, data_sources.c.id == source_records.c.source_id)
+            .where(
+                data_sources.c.organization == "Vadodara Municipal Corporation"
+            )
+            .order_by(source_records.c.created_at.desc())
+            .limit(300)
+        ).mappings().all()
+
+        citywide_notices = []
+        for notice in source_rows:
+            metadata = notice["extracted_data"] or {}
+            category = metadata.get("category", "")
+            if not (
+                metadata.get("road_related") is True
+                or category in {
+                    "TENDER_NOTICE",
+                    "COMPLETED_WORK_NOTICE",
+                    "ROAD_INFRASTRUCTURE_NOTICE",
+                    "INFRASTRUCTURE_GUARANTEE_REGISTER",
+                }
+            ):
+                continue
+
+            citywide_notices.append({
+                "id": str(notice["id"]),
+                "title": notice["title"],
+                "source_url": notice["source_url"],
+                "source_name": notice["source_name"],
+                "category": category or "OFFICIAL_NOTICE",
+                "excerpt": " ".join((notice["raw_content"] or "").split())[:350],
+                "verification_status": notice["verification_status"] or "UNREVIEWED",
+                "last_checked_at": notice["last_checked_at"].isoformat() if notice["last_checked_at"] else None,
+                "route_geographically_confirmed": False,
+            })
+            if len(citywide_notices) >= 30:
+                break
+
         return {
+            "citywide_official_notices": citywide_notices,
             "impacts_detected": len(impacts),
             "buffer_meters": payload.buffer_meters,
             "traffic_data": "No live traffic data available.",
@@ -1016,22 +1067,11 @@ def list_sources():
         return {"sources": [serialize(r) for r in rows]}
 
 
+
 @app.get("/api/civic-updates")
-def civic_updates(limit: int = Query(default=30, ge=1, le=100)):
+def civic_updates(limit: int = Query(default=50, ge=1, le=100)):
     records = table("source_records")
     sources = table("data_sources")
-
-    allowed = {
-        "TENDER_NOTICE",
-        "COMPLETED_WORK_NOTICE",
-        "ROAD_INFRASTRUCTURE_NOTICE",
-    }
-    excluded_titles = {
-        "bridge cell",
-        "proactive disclosures",
-        "road",
-        "road / bridge cell",
-    }
 
     with SessionLocal() as db:
         rows = db.execute(
@@ -1043,49 +1083,53 @@ def civic_updates(limit: int = Query(default=30, ge=1, le=100)):
                 records.c.raw_content,
                 records.c.extracted_data,
                 records.c.verification_status,
+                records.c.created_at,
                 sources.c.name.label("source_name"),
+                sources.c.last_checked_at,
             )
             .join(sources, sources.c.id == records.c.source_id)
             .where(
                 sources.c.organization == "Vadodara Municipal Corporation"
             )
             .order_by(records.c.created_at.desc())
-            .limit(200)
+            .limit(500)
         ).mappings().all()
 
     updates = []
     for row in rows:
         metadata = row["extracted_data"] or {}
         category = metadata.get("category", "")
-        title = (row["title"] or "").strip()
-
-        if category not in allowed or title.lower() in excluded_titles:
+        relevant = (
+            metadata.get("road_related") is True
+            or category in {
+                "TENDER_NOTICE",
+                "COMPLETED_WORK_NOTICE",
+                "ROAD_INFRASTRUCTURE_NOTICE",
+                "INFRASTRUCTURE_GUARANTEE_REGISTER",
+            }
+        )
+        if not relevant:
             continue
 
         content = " ".join((row["raw_content"] or "").split())
-        excerpt = content[:280]
-        if len(content) > 280:
-            excerpt += "..."
-
         updates.append({
-            "id": row["id"],
-            "title": title,
+            "id": str(row["id"]),
+            "title": row["title"],
             "source_url": row["source_url"],
-            "published_at": (
-                row["published_at"].isoformat()
-                if row["published_at"] else None
-            ),
             "source_name": row["source_name"],
-            "category": category,
-            "excerpt": excerpt,
-            "verification_status": row["verification_status"],
+            "category": category or "OFFICIAL_NOTICE",
+            "excerpt": content[:350],
+            "verification_status": row["verification_status"] or "UNREVIEWED",
+            "published_at": row["published_at"].isoformat() if row["published_at"] else None,
+            "last_checked_at": row["last_checked_at"].isoformat() if row["last_checked_at"] else None,
             "is_verified_project": False,
+            "route_geographically_confirmed": False,
         })
-
         if len(updates) >= limit:
             break
 
     return {"count": len(updates), "updates": updates}
+
 
 @app.get("/api/sources/records")
 def source_records(
@@ -1169,6 +1213,7 @@ from scheduler import start_scheduler, stop_scheduler
 @app.on_event("startup")
 def startup_event():
     DeviceInstallation.__table__.create(bind=engine, checkfirst=True)
+    SourceRecordNotification.__table__.create(bind=engine, checkfirst=True)
     start_scheduler()
 
 @app.on_event("shutdown")

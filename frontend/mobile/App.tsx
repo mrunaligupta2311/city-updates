@@ -124,6 +124,8 @@ type Project = {
 type CivicUpdate = {
   id: string; title: string; source_url: string; source_name: string;
   category: string; excerpt?: string;
+  verification_status?: string;
+  last_checked_at?: string;
 };
 
 async function getJson(url: string) {
@@ -928,7 +930,7 @@ function AppContent() {
             </View>
           </View>
           <Text style={styles.disclaimer}>
-            Counts represent reported road damage and verified construction within 300 metres of the selected route. Unreported issues may not appear.
+            Mapped project and road-damage counts are route-buffer results. Official VMC notices below are citywide context and are not confirmed route closures.
           </Text>
           <ScrollView style={{ maxHeight: 145 }} nestedScrollEnabled>
           <Text style={styles.subheading}>Construction on this route ({active.impactedProjects.length})</Text>
@@ -937,7 +939,7 @@ function AppContent() {
               <Text style={styles.projectTitle}>{item.project_name || 'Verified roadwork'}</Text>
               <Text style={styles.projectRoad}>{item.affected_road || 'Vadodara'} · {item.status || 'Status unavailable'}</Text>
             </View>
-          )) : <Text style={styles.empty}>No verified construction detected on this route.</Text>}
+          )) : <Text style={styles.empty}>No mapped construction geometry detected on this route.</Text>}
           <Text style={[styles.subheading, { marginTop: 9 }]}>Road issues ({active.damagedRoads.length})</Text>
           {active.damagedRoads.length ? active.damagedRoads.map((item, i) => (
             <View key={String(item.id || i)} style={styles.impactItem}>
@@ -968,7 +970,7 @@ function AppContent() {
               <Text style={styles.panelTitle}>Roadwork & civic updates</Text></View>
             <Text style={styles.meta}>{visible.length} projects</Text>
           </View>
-          {visible.length === 0 ? <Text style={styles.empty}>No verified project locations available right now.</Text> :
+          {visible.length === 0 ? <Text style={styles.empty}>No mapped project locations available right now.</Text> :
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               {visible.map(p => <TouchableOpacity key={String(p.id)} style={styles.projectCard}
                 onPress={() => { setSelected(p); centerMap({ latitude: Number(p.latitude), longitude: Number(p.longitude) }, 15); }}>

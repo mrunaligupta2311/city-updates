@@ -18,16 +18,27 @@ T = Base.metadata.tables
 SOURCES = [
     ("VMC Announcements", "https://vmc.gov.in/Announcements.aspx"),
     ("VMC Tender Details", "https://vmc.gov.in/TenderDetails.aspx"),
+    ("VMC Drainage Projects", "https://vmc.gov.in/DrainageProject.aspx"),
+    ("VMC Bridge Cell", "https://vmc.gov.in/BridgeCell.aspx"),
+    ("VMC Building Projects", "https://vmc.gov.in/DeptEngineeringHouseBuilding.aspx"),
+    ("VMC Road Details", "https://vmc.gov.in/pdf/Road.pdf"),
+    ("VMC Storm Water Drainage", "https://vmc.gov.in/pdf/StromWaterDrainage.pdf"),
+    ("VMC Sewage Works", "https://vmc.gov.in/pdf/Ele Mech Sewage.pdf"),
+    ("VMC Water Works", "https://vmc.gov.in/pdf/waterworks.pdf"),
+    ("VMC Roads Guarantee Register 2025", "https://vmc.gov.in/pdf/Annoucement/2025/Roads under Bank guarantee period new - 2025.pdf"),
+    ("VMC Bridges Guarantee Register 2025", "https://vmc.gov.in/pdf/Annoucement/2025/DLP of bridges-2025.pdf"),
 ]
 
 TERMS = (
     "road", "bridge", "closure", "diversion", "traffic",
     "pothole", "resurfacing", "asphalt", "footpath",
-    "flyover", "pipeline", "water work", "રસ્તા", "માર્ગ", "રોડ",
+    "flyover", "pipeline", "water work", "drainage", "storm water",
+    "sewage", "guarantee", "tender", "engineering", "road project",
+    "રસ્તા", "માર્ગ", "રોડ", "પુલ", "ડ્રેનેજ",
 )
 
 ALLOWED_HOSTS = {"vmc.gov.in", "www.vmc.gov.in"}
-MAX_DOCUMENTS_PER_SOURCE = 25
+MAX_DOCUMENTS_PER_SOURCE = 100
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 TIMEOUT = (8, 15)
 
@@ -77,12 +88,13 @@ def fetch_document(session, url):
     return response.text[:200000]
 
 
+
 def collect():
     results = []
 
     with requests.Session() as session:
         session.headers.update({
-            "User-Agent": "CityUpdatesCivicCollector/2.1"
+            "User-Agent": "CityUpdatesCivicCollector/2.2"
         })
 
         for name, url in SOURCES:
@@ -91,8 +103,45 @@ def collect():
 
             try:
                 response = fetch_response(session, url)
-                parser = Parser()
-                parser.feed(response.text)
+
+                is_direct_pdf = (
+                    urlparse(url).path.lower().endswith(".pdf")
+                    or response.content.startswith(b"%PDF")
+                )
+
+                if is_direct_pdf:
+                    documents = [(name, url, response)]
+                else:
+                    parser = Parser()
+                    parser.feed(response.text)
+                    documents = []
+
+                    for link in parser.links:
+                        title = " ".join(link.get("text", "").split())
+                        href_hint = (link.get("href", "") or "").lower()
+
+                        if not title:
+                            title = href_hint.rsplit("/", 1)[-1].replace("_", " ")
+
+                        if not any(
+                            term in (title + " " + href_hint).lower()
+                            for term in TERMS
+                        ):
+                            continue
+
+                        href = urljoin(
+                            url, link.get("href", "").replace("\\", "/")
+                        )
+                        parsed = urlparse(href)
+
+                        if (
+                            parsed.scheme != "https"
+                            or parsed.hostname not in ALLOWED_HOSTS
+                        ):
+                            skipped += 1
+                            continue
+
+                        documents.append((title, href, None))
 
                 with SessionLocal() as db:
                     sources = T["data_sources"]
@@ -121,27 +170,9 @@ def collect():
                     seen_urls = set()
                     processed = 0
 
-                    for link in parser.links:
-                        title = " ".join(link["text"].split())
-
-                        if not title or not any(
-                            term in title.lower() for term in TERMS
-                        ):
+                    for title, href, existing_response in documents:
+                        if href in seen_urls:
                             continue
-
-                        href = urljoin(
-                            url, link.get("href", "").replace("\\", "/")
-                        )
-                        parsed = urlparse(href)
-
-                        if (
-                            parsed.scheme != "https"
-                            or parsed.hostname not in ALLOWED_HOSTS
-                            or href in seen_urls
-                        ):
-                            skipped += 1
-                            continue
-
                         seen_urls.add(href)
 
                         if processed >= MAX_DOCUMENTS_PER_SOURCE:
@@ -154,7 +185,18 @@ def collect():
                         ).hexdigest()
 
                         try:
-                            content = fetch_document(session, href)
+                            if existing_response is not None:
+                                content = (
+                                    "\n".join(
+                                        page.extract_text() or ""
+                                        for page in PdfReader(
+                                            BytesIO(existing_response.content),
+                                            strict=False
+                                        ).pages[:100]
+                                    )[:100000]
+                                )
+                            else:
+                                content = fetch_document(session, href)
                         except Exception as exc:
                             logger.warning(
                                 "Document extraction failed for %s: %s",
@@ -163,13 +205,49 @@ def collect():
                             failed += 1
                             content = title
 
+                        title = (title or "").replace("\x00", "")
+                        content = (content or "").replace("\x00", "")
+                        href = (href or "").replace("\x00", "")
+
+                        combined_text = (
+                            title + " " + content
+                        ).lower()
+
+                        tender = any(x in combined_text for x in (
+                            "tender", "e-tender", "bid document", "ટેન્ડર"
+                        ))
+                        guarantee = any(x in combined_text for x in (
+                            "guarantee period", "under guarantee",
+                            "performance guarantee", "ગેરંટ"
+                        ))
+                        road_related = any(
+                            x in combined_text for x in TERMS
+                        )
+
+                        category = (
+                            "TENDER_NOTICE" if tender else
+                            "INFRASTRUCTURE_GUARANTEE_REGISTER" if guarantee else
+                            "ROAD_INFRASTRUCTURE_NOTICE" if road_related else
+                            "GENERAL_NOTICE"
+                        )
+
                         metadata = {
+                            "category": category,
+                            "road_related": road_related,
+                            "project_candidate": False,
+                            "verification_status": "UNREVIEWED",
+                            "requires_human_review": True,
+                            "automatic_project_creation": False,
                             "document_type": (
-                                "PDF" if parsed.path.lower().endswith(".pdf")
-                                else "WEB_DOCUMENT"
+                                "PDF" if (
+                                    urlparse(href).path.lower().endswith(".pdf")
+                                    or (
+                                        existing_response is not None
+                                        and existing_response.content.startswith(b"%PDF")
+                                    )
+                                ) else "WEB_DOCUMENT"
                             ),
                             "source_type": "VMC_OFFICIAL_DOCUMENT",
-                            "verification_status": "UNREVIEWED",
                             "requires_official_document_review": True,
                             "construction_start_date": None,
                             "planned_end_date": None,
@@ -235,15 +313,12 @@ def collect():
                             db.execute(
                                 update(T["data_sources"])
                                 .where(T["data_sources"].c.id == source_id)
-                                .values(
-                                    last_checked_at=datetime.now(timezone.utc)
-                                )
+                                .values(last_checked_at=datetime.now(timezone.utc))
                             )
                             db.commit()
                     except Exception:
                         logger.exception(
-                            "Could not update source check timestamp: %s",
-                            name
+                            "Could not update source check timestamp: %s", name
                         )
 
                 results.append({

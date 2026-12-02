@@ -424,3 +424,31 @@ class DeviceNotificationDelivery(Base):
             name="uq_device_project_notification"
         ),
     )
+
+
+class SourceRecordNotification(Base):
+    __tablename__ = "source_record_notifications"
+
+    id = Column(String(64), primary_key=True, default=new_id)
+    installation_id = Column(
+        String(64),
+        ForeignKey("device_installations.installation_id"),
+        nullable=False,
+    )
+    source_record_id = Column(
+        String(64),
+        ForeignKey("source_records.id"),
+        nullable=False,
+    )
+    status = Column(String(32), nullable=False, default="PENDING")
+    scheduled_for = Column(DateTime(timezone=True), nullable=False)
+    sent_at = Column(DateTime(timezone=True))
+    error_message = Column(Text)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "installation_id",
+            "source_record_id",
+            name="uq_device_source_record_notification",
+        ),
+    )

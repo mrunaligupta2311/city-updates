@@ -193,6 +193,143 @@ def deliver_pending_notifications():
 def run_notification_cycle():
     create_device_notifications()
     deliver_pending_notifications()
+    source_record_notification_cycle()
+
+
+def source_record_notification_cycle():
+    """Notify opted-in, city-verified devices about newly collected VMC records."""
+    if not settings.notifications_enabled:
+        return
+
+    records = T["source_records"]
+    sources = T["data_sources"]
+    devices = T["device_installations"]
+    deliveries = T["source_record_notifications"]
+    now = datetime.now(timezone.utc)
+    recent = now - timedelta(hours=48)
+
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(
+                records.c.id,
+                records.c.title,
+                records.c.raw_content,
+                records.c.extracted_data,
+            )
+            .join(sources, sources.c.id == records.c.source_id)
+            .where(
+                sources.c.organization == "Vadodara Municipal Corporation",
+                records.c.created_at >= recent,
+            )
+            .order_by(records.c.created_at.desc())
+            .limit(100)
+        ).mappings().all()
+
+        active_devices = db.execute(
+            select(
+                devices.c.installation_id,
+                devices.c.push_token,
+            ).where(
+                func.lower(func.trim(devices.c.city)) == "vadodara",
+                devices.c.notifications_enabled.is_(True),
+                devices.c.push_token.is_not(None),
+            )
+        ).mappings().all()
+
+        for record in rows:
+            metadata = record["extracted_data"] or {}
+            category = metadata.get("category", "")
+            if not (
+                metadata.get("road_related") is True
+                or category in {
+                    "COMPLETED_WORK_NOTICE",
+                    "ROAD_INFRASTRUCTURE_NOTICE",
+                    "INFRASTRUCTURE_GUARANTEE_REGISTER",
+                }
+            ):
+                continue
+
+            for device in active_devices:
+                db.execute(
+                    pg_insert(deliveries).values(
+                        installation_id=device["installation_id"],
+                        source_record_id=record["id"],
+                        status="PENDING",
+                        scheduled_for=now,
+                    ).on_conflict_do_nothing(
+                        index_elements=["installation_id", "source_record_id"]
+                    )
+                )
+
+        pending = db.execute(
+            select(
+                deliveries.c.id,
+                deliveries.c.installation_id,
+                records.c.title,
+                records.c.raw_content,
+                records.c.source_url,
+                devices.c.push_token,
+            )
+            .join(records, records.c.id == deliveries.c.source_record_id)
+            .join(devices, devices.c.installation_id == deliveries.c.installation_id)
+            .where(
+                deliveries.c.status == "PENDING",
+                devices.c.notifications_enabled.is_(True),
+                devices.c.push_token.is_not(None),
+            )
+            .limit(300)
+        ).mappings().all()
+
+        for offset in range(0, len(pending), 100):
+            batch = pending[offset:offset + 100]
+            messages = []
+            for item in batch:
+                excerpt = " ".join((item["raw_content"] or "").split())[:130]
+                messages.append({
+                    "to": item["push_token"],
+                    "title": "New Vadodara civic update",
+                    "body": (item["title"] or "Official infrastructure update")[:160]
+                            + ((" — " + excerpt) if excerpt else ""),
+                    "sound": "default",
+                    "data": {
+                        "type": "VMC_SOURCE_UPDATE",
+                        "source_url": item["source_url"],
+                    },
+                })
+
+            try:
+                response = requests.post(
+                    "https://exp.host/--/api/v2/push/send",
+                    json=messages,
+                    timeout=25,
+                    headers={"Content-Type": "application/json"},
+                )
+                response.raise_for_status()
+                tickets = response.json().get("data", [])
+
+                for index, item in enumerate(batch):
+                    ticket = tickets[index] if index < len(tickets) else {}
+                    ok = ticket.get("status") == "ok"
+                    db.execute(
+                        update(deliveries)
+                        .where(deliveries.c.id == item["id"])
+                        .values(
+                            status="SENT" if ok else "FAILED",
+                            sent_at=datetime.now(timezone.utc) if ok else None,
+                            error_message=None if ok else str(ticket)[:1000],
+                        )
+                    )
+            except Exception as exc:
+                logger.exception("VMC source notification delivery failed")
+                for item in batch:
+                    db.execute(
+                        update(deliveries)
+                        .where(deliveries.c.id == item["id"])
+                        .values(status="FAILED", error_message=str(exc)[:1000])
+                    )
+
+        db.commit()
+
 
 def start_scheduler():
     if scheduler.running:
