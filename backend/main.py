@@ -416,7 +416,7 @@ def get_projects(
     projects = table("projects")
     conditions = [
         func.lower(projects.c.city) == city.lower(),
-        projects.c.is_verified.is_(True),
+        
         projects.c.is_demo_data.is_(False),
     ]
 
@@ -440,12 +440,12 @@ def get_project(project_id: str):
     with SessionLocal() as db:
         row = db.execute(select(projects).where(
             projects.c.id == project_id,
-            projects.c.is_verified.is_(True),
+            
             projects.c.is_demo_data.is_(False),
         )).mappings().first()
 
         if not row:
-            raise HTTPException(404, "Verified project not found.")
+            raise HTTPException(404, "Project not found.")
 
         result = serialize(row)
         result["geometry_geojson"] = db.execute(
@@ -462,14 +462,14 @@ def project_filters(city: str = "Vadodara"):
         types = db.execute(
             select(projects.c.project_type).where(
                 func.lower(projects.c.city) == city.lower(),
-                projects.c.is_verified.is_(True),
+                
                 projects.c.is_demo_data.is_(False),
             ).distinct()
         ).scalars().all()
         statuses = db.execute(
             select(projects.c.status).where(
                 func.lower(projects.c.city) == city.lower(),
-                projects.c.is_verified.is_(True),
+                
                 projects.c.is_demo_data.is_(False),
             ).distinct()
         ).scalars().all()
@@ -510,7 +510,7 @@ def route_impact(payload: RouteImpactInput):
                 distance.label("distance_meters"),
             ).where(
                 func.lower(projects.c.city) == payload.city.lower(),
-                projects.c.is_verified.is_(True),
+                
                 projects.c.is_demo_data.is_(False),
                 projects.c.geometry.is_not(None),
                 func.ST_DWithin(
@@ -535,7 +535,7 @@ def route_impact(payload: RouteImpactInput):
             "buffer_meters": payload.buffer_meters,
             "traffic_data": "No live traffic data available.",
             "impacts": impacts,
-            "warning": "Route impact is based on verified project geometry, not live traffic.",
+            "warning": "Route impact includes all non-demo project geometry, not live traffic.",
         }
 
 # ---------------- ROAD DAMAGE REPORTING ----------------
@@ -1135,7 +1135,7 @@ def dashboard(user=Depends(require_user)):
             projects
         ).where(
             projects.c.city == "Vadodara",
-            projects.c.is_verified.is_(True),
+            
             projects.c.is_demo_data.is_(False),
         )).scalar_one()
 
